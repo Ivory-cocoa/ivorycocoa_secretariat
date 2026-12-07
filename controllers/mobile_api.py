@@ -127,6 +127,11 @@ def endpoint(auth=True):
     return decorator
 
 
+def _escape_like(value):
+    """Valeur cherchée telle quelle avec ``=ilike`` (jokers neutralisés)."""
+    return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+
 def _can_use_app(user):
     return user.has_group(CHEQUE_GROUP) or user.has_group(MANAGER_GROUP)
 
@@ -177,8 +182,15 @@ class SecretariatMobileApi(http.Controller):
         if not login or len(login) > 128:
             return False
         Users = request.env['res.users'].sudo()
-        user = Users.search([('login', '=ilike', login)], limit=1) or Users.search(
-            [('email', '=ilike', login)], limit=1)
+        # Égalité sans casse, jamais un motif : « % » et « _ » sont des jokers
+        # pour ILIKE (« secret% » désignait la secrétaire, « % » le premier
+        # compte venu, et chaque variante échappait à la limite par identifiant).
+        pattern = _escape_like(login)
+        user = Users.search([('login', '=ilike', pattern)], limit=1)
+        if not user:
+            # Par l'e-mail, seulement s'il désigne un seul compte.
+            users = Users.search([('email', '=ilike', pattern)], limit=2)
+            user = users if len(users) == 1 else Users
         if not user or not user.active or user.share or not _can_use_app(user):
             return False
         if not (user.email or '@' in (user.login or '')):

@@ -8,3 +8,8 @@ from . import secretariat_beneficiary
 from . import secretariat_fuel_voucher
 from . import secretariat_fuel_invoice
 from . import secretariat_dashboard
+from . import secretariat_cheque_destination
+from . import secretariat_cheque_delivery
+from . import secretariat_cheque_dashboard
+from . import payment_request_check
+from . import report_cheque_discharge

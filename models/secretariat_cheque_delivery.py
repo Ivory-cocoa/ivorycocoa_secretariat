@@ -1,0 +1,753 @@
+# -*- coding: utf-8 -*-
+"""Remise des chèques à leurs bénéficiaires par le secrétariat.
+
+Une **remise** naît, une seule par chèque, quand un chèque qui a une
+destination est émis — convention ICP : « imprimé = émis », ou déclaré émis
+hors Odoo. Elle n'est jamais créée ni supprimée à la main : elle suit le
+chèque (``payment.request.check._secretariat_sync_deliveries``).
+
+    À remettre ──(décharge signée)──▶ Remis
+        │                               │
+        └──(chèque annulé, remis au     └──(Responsable : annuler la
+            brouillon, destination          remise, avec motif) ──▶ À remettre
+            retirée)──▶ Sans objet
+
+Les champs du chèque sont recopiés (champs liés stockés) : la secrétaire
+n'a besoin d'aucun droit sur les demandes de paiement pour faire son travail.
+"""
+
+from datetime import timedelta
+
+from odoo import _, api, fields, models
+from odoo.exceptions import AccessError, UserError
+from odoo.osv import expression
+from odoo.tools import format_amount, format_date
+
+#: Contexte posé par le code de confiance (avec sudo) pour écrire les champs
+#: protégés d'une remise. Un ``with_context`` venu d'un appel RPC ne suffit
+#: pas : l'écriture exige aussi ``env.su``.
+SYNC_CONTEXT = 'secretariat_cheque_delivery_sync'
+
+#: Champs qu'aucune saisie directe ne peut modifier : ils ne changent que par
+#: les boutons (accuser réception, confirmer la remise, annuler la remise) ou
+#: par la synchronisation avec le chèque.
+PROTECTED_FIELDS = {
+    'check_id', 'destination_id', 'state', 'auto_cancelled', 'cancel_reason',
+    'received_date', 'received_by_id', 'delivered_date', 'delivered_by_id',
+    'delivery_recorded_on', 'recipient_name', 'recipient_id_number',
+    'recipient_phone', 'discharge_attachment_ids', 'reset_count',
+    'anomaly_notified',
+}
+
+ALERT_LEVELS = [
+    ('none', "Sans relance"),
+    ('ok', "Dans les délais"),
+    ('alert', "En retard"),
+    ('critical', "Critique"),
+]
+
+#: Formats acceptés pour une décharge : un scan (PDF) ou une photo.
+DISCHARGE_MIMETYPES = ('application/pdf', 'image/')
+
+
+class SecretariatChequeDelivery(models.Model):
+    _name = 'secretariat.cheque.delivery'
+    _inherit = ['mail.thread', 'mail.activity.mixin']
+    _description = "Remise de chèque"
+    _order = 'emission_date desc, id desc'
+    _rec_name = 'name'
+    _check_company_auto = True
+
+    name = fields.Char(string="Remise", compute='_compute_name', store=True)
+    check_id = fields.Many2one(
+        'payment.request.check',
+        string="Chèque",
+        required=True,
+        readonly=True,
+        index=True,
+        ondelete='restrict',
+    )
+    destination_id = fields.Many2one(
+        'secretariat.cheque.destination',
+        string="Destination",
+        required=True,
+        readonly=True,
+        index=True,
+        tracking=True,
+        ondelete='restrict',
+    )
+    company_id = fields.Many2one(
+        'res.company', related='check_id.company_id', store=True, index=True)
+
+    # --- Le chèque, recopié ---------------------------------------------
+    check_number = fields.Char(
+        string="N° de chèque", related='check_id.check_number', store=True,
+        index=True)
+    beneficiary = fields.Char(
+        string="Bénéficiaire", related='check_id.beneficiary', store=True)
+    partner_id = fields.Many2one(
+        'res.partner', string="Fournisseur", related='check_id.partner_id',
+        store=True, index=True)
+    amount = fields.Monetary(
+        string="Montant", related='check_id.amount', store=True,
+        currency_field='currency_id')
+    currency_id = fields.Many2one(
+        'res.currency', related='check_id.currency_id', store=True)
+    bank_id = fields.Many2one(
+        'res.bank', string="Banque", related='check_id.parent_bank_id',
+        store=True)
+    check_date = fields.Date(
+        string="Date du chèque", related='check_id.check_date', store=True)
+    memo = fields.Char(string="Mémo", related='check_id.memo', store=True)
+    payment_request_ref = fields.Char(
+        string="Demande de paiement",
+        related='check_id.payment_request_id.reference', store=True,
+        index=True)
+    check_state = fields.Selection(
+        related='check_id.state', string="État du chèque", store=True)
+    emission_date = fields.Date(
+        string="Émis le",
+        compute='_compute_emission_date',
+        store=True,
+        index=True,
+        help="Première impression du chèque, ou date déclarée s'il a été émis "
+             "hors Odoo. Les délais de remise se comptent depuis cette date.",
+    )
+
+    # --- La remise -------------------------------------------------------
+    state = fields.Selection(
+        [
+            ('to_deliver', "À remettre"),
+            ('delivered', "Remis"),
+            ('cancelled', "Sans objet"),
+        ],
+        string="Statut",
+        default='to_deliver',
+        required=True,
+        readonly=True,
+        index=True,
+        tracking=True,
+    )
+    tracking_required = fields.Boolean(
+        related='destination_id.tracking_required',
+        string="Suivi obligatoire")
+    auto_cancelled = fields.Boolean(
+        readonly=True,
+        help="Mise « sans objet » par le système (chèque annulé, remis au "
+             "brouillon, destination retirée) : elle revient d'elle-même "
+             "« à remettre » si le chèque est de nouveau émis.")
+    cancel_reason = fields.Char(string="Motif", readonly=True)
+
+    received_date = fields.Datetime(
+        string="Reçu au secrétariat le", readonly=True, tracking=True,
+        help="La secrétaire a accusé réception du chèque (facultatif).")
+    received_by_id = fields.Many2one(
+        'res.users', string="Reçu par", readonly=True)
+
+    delivered_date = fields.Date(
+        string="Remis le", readonly=True, tracking=True, index=True)
+    delivered_by_id = fields.Many2one(
+        'res.users', string="Remise confirmée par", readonly=True,
+        tracking=True)
+    delivery_recorded_on = fields.Datetime(
+        string="Confirmation saisie le", readonly=True)
+    recipient_name = fields.Char(
+        string="Remis à", readonly=True, tracking=True,
+        help="Personne qui a reçu le chèque et signé la décharge : le "
+             "bénéficiaire ou son mandataire.")
+    recipient_id_number = fields.Char(
+        string="Pièce d'identité", readonly=True,
+        help="Numéro de la pièce d'identité présentée.")
+    recipient_phone = fields.Char(string="Téléphone", readonly=True)
+    discharge_attachment_ids = fields.Many2many(
+        'ir.attachment',
+        'secretariat_cheque_delivery_discharge_rel',
+        'delivery_id', 'attachment_id',
+        string="Décharge signée",
+        readonly=True,
+        copy=False,
+    )
+    discharge_count = fields.Integer(
+        string="Pièces", compute='_compute_discharge', store=True)
+    has_discharge = fields.Boolean(
+        string="Décharge jointe", compute='_compute_discharge', store=True)
+    delay_days = fields.Integer(
+        string="Délai de remise (j)",
+        compute='_compute_delay_days',
+        store=True,
+        group_operator='avg',
+        help="Jours entre l'émission et la remise.",
+    )
+    reset_count = fields.Integer(readonly=True, copy=False)
+    anomaly_notified = fields.Boolean(readonly=True, copy=False)
+    cancelled_after_delivery = fields.Boolean(
+        string="Chèque annulé après remise",
+        compute='_compute_cancelled_after_delivery',
+        search='_search_cancelled_after_delivery',
+    )
+    note = fields.Text(string="Observations")
+
+    # --- Relances (calculées au jour le jour) ----------------------------
+    age_days = fields.Integer(
+        string="Jours", compute='_compute_alert',
+        help="Jours écoulés depuis l'émission (jusqu'à la remise si le chèque "
+             "est remis).")
+    alert_level = fields.Selection(
+        ALERT_LEVELS, string="Alerte", compute='_compute_alert',
+        search='_search_alert_level')
+
+    _sql_constraints = [
+        ('check_unique', 'UNIQUE(check_id)',
+         "Ce chèque a déjà sa fiche de remise."),
+    ]
+
+    # ------------------------------------------------------------------
+    # Calculs
+    # ------------------------------------------------------------------
+    @api.depends('check_number', 'beneficiary')
+    def _compute_name(self):
+        for record in self:
+            number = record.check_number or _("sans numéro")
+            record.name = _("Chèque %(number)s — %(beneficiary)s",
+                            number=number,
+                            beneficiary=record.beneficiary or "")
+
+    @api.depends('check_id.issue_date', 'check_id.check_date')
+    def _compute_emission_date(self):
+        for record in self:
+            record.emission_date = (
+                record.check_id.issue_date
+                or (record.create_date and record.create_date.date())
+                or record.check_id.check_date
+                or fields.Date.context_today(record))
+
+    @api.depends('discharge_attachment_ids')
+    def _compute_discharge(self):
+        for record in self:
+            record.discharge_count = len(record.discharge_attachment_ids)
+            record.has_discharge = bool(record.discharge_attachment_ids)
+
+    @api.depends('state', 'delivered_date', 'emission_date')
+    def _compute_delay_days(self):
+        for record in self:
+            if record.state == 'delivered' and record.delivered_date and record.emission_date:
+                record.delay_days = max(
+                    (record.delivered_date - record.emission_date).days, 0)
+            else:
+                record.delay_days = 0
+
+    @api.depends('state', 'check_state')
+    def _compute_cancelled_after_delivery(self):
+        for record in self:
+            record.cancelled_after_delivery = (
+                record.state == 'delivered' and record.check_state == 'cancelled')
+
+    def _search_cancelled_after_delivery(self, operator, value):
+        if operator not in ('=', '!=') or not isinstance(value, bool):
+            raise UserError(_("Recherche non prise en charge."))
+        domain = [('state', '=', 'delivered'), ('check_state', '=', 'cancelled')]
+        positive = (operator == '=') == value
+        return domain if positive else ['!', '&'] + domain
+
+    @api.depends('state', 'emission_date', 'delivered_date',
+                 'destination_id.tracking_required',
+                 'destination_id.alert_days', 'destination_id.critical_days')
+    @api.depends_context('date')
+    def _compute_alert(self):
+        today = fields.Date.context_today(self)
+        for record in self:
+            end = record.delivered_date if record.state == 'delivered' else today
+            age = (end - record.emission_date).days if record.emission_date else 0
+            record.age_days = max(age, 0)
+            record.alert_level = record._alert_level_for(age)
+
+    def _alert_level_for(self, age):
+        self.ensure_one()
+        destination = self.destination_id
+        if self.state != 'to_deliver' or not destination.tracking_required:
+            return 'none'
+        if age >= destination.critical_days:
+            return 'critical'
+        if age >= destination.alert_days:
+            return 'alert'
+        return 'ok'
+
+    @api.model
+    def _search_alert_level(self, operator, value):
+        """Traduit le niveau d'alerte en conditions sur la date d'émission,
+        destination par destination (chacune a ses propres délais)."""
+        if operator == '=':
+            levels = {value}
+        elif operator == 'in':
+            levels = set(value)
+        elif operator == '!=':
+            levels = {key for key, _label in ALERT_LEVELS} - {value}
+        elif operator == 'not in':
+            levels = {key for key, _label in ALERT_LEVELS} - set(value)
+        else:
+            raise UserError(_("Recherche non prise en charge sur l'alerte."))
+        today = fields.Date.context_today(self)
+        destinations = self.env['secretariat.cheque.destination'].sudo().with_context(
+            active_test=False).search([])
+        tracked = destinations.filtered('tracking_required')
+        clauses = []
+        if 'none' in levels:
+            clauses.append(['|', ('state', '!=', 'to_deliver'),
+                            ('destination_id', 'not in', tracked.ids)])
+        for destination in tracked:
+            alert_from = today - timedelta(days=destination.alert_days)
+            critical_from = today - timedelta(days=destination.critical_days)
+            base = [('state', '=', 'to_deliver'),
+                    ('destination_id', '=', destination.id)]
+            if 'critical' in levels:
+                clauses.append(base + [('emission_date', '<=', critical_from)])
+            if 'alert' in levels:
+                clauses.append(base + [('emission_date', '<=', alert_from),
+                                       ('emission_date', '>', critical_from)])
+            if 'ok' in levels:
+                clauses.append(base + [('emission_date', '>', alert_from)])
+        if not clauses:
+            return [('id', '=', 0)]
+        return expression.OR(clauses)
+
+    # ------------------------------------------------------------------
+    # Écriture protégée
+    # ------------------------------------------------------------------
+    @api.model_create_multi
+    def create(self, vals_list):
+        if not (self.env.su and self.env.context.get(SYNC_CONTEXT)):
+            raise UserError(_(
+                "Une fiche de remise naît toute seule quand un chèque qui a une "
+                "destination est émis : elle ne se crée pas à la main."))
+        return super().create(vals_list)
+
+    def write(self, vals):
+        protected = PROTECTED_FIELDS & set(vals)
+        if protected and not (self.env.su and self.env.context.get(SYNC_CONTEXT)):
+            raise UserError(_(
+                "Ces informations ne se modifient que par les boutons de la "
+                "remise (accuser réception, confirmer la remise…) : %s",
+                ", ".join(sorted(protected))))
+        return super().write(vals)
+
+    def unlink(self):
+        if not (self.env.su and self.env.context.get(SYNC_CONTEXT)):
+            raise UserError(_(
+                "Une fiche de remise ne se supprime pas : elle est la trace de "
+                "ce que le secrétariat a reçu et remis."))
+        if self.filtered(lambda d: d.state == 'delivered'):
+            raise UserError(_(
+                "Un chèque remis garde sa fiche de remise et sa décharge."))
+        return super().unlink()
+
+    def _trusted(self):
+        """Environnement d'écriture des champs protégés, APRÈS contrôle des
+        droits de l'utilisateur sur les fiches concernées."""
+        return self.sudo().with_context(**{SYNC_CONTEXT: True})
+
+    def _check_user_can_act(self):
+        """La secrétaire de la destination (ou le responsable) : mêmes règles
+        que pour voir la fiche, plus le droit d'écrire."""
+        self.check_access_rights('write')
+        self.check_access_rule('write')
+
+    # ------------------------------------------------------------------
+    # Actions de la secrétaire
+    # ------------------------------------------------------------------
+    def action_acknowledge_receipt(self):
+        """Accuser réception : le chèque est arrivé au secrétariat."""
+        self._check_user_can_act()
+        todo = self.filtered(lambda d: d.state == 'to_deliver' and not d.received_date)
+        if not todo:
+            raise UserError(_(
+                "Aucun des chèques choisis n'attend d'accusé de réception "
+                "(déjà reçus, remis ou sans objet)."))
+        todo._trusted().write({
+            'received_date': fields.Datetime.now(),
+            'received_by_id': self.env.user.id,
+        })
+        return self._notify_done(_("%d chèque(s) reçu(s) au secrétariat.", len(todo)))
+
+    def action_open_confirm_wizard(self):
+        """Confirmer la remise (un chèque ou plusieurs d'un même bénéficiaire)."""
+        self._check_user_can_act()
+        return self.env['secretariat.cheque.delivery.confirm.wizard']._open_for(self)
+
+    def action_open_reset_wizard(self):
+        self.ensure_one()
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _("Annuler la remise"),
+            'res_model': 'secretariat.cheque.delivery.reset.wizard',
+            'view_mode': 'form',
+            'views': [(False, 'form')],
+            'target': 'new',
+            'context': {'default_delivery_id': self.id},
+        }
+
+    def action_view_discharge(self):
+        """Afficher la décharge dans la visionneuse (pas le formulaire
+        technique de la pièce jointe)."""
+        attachments = self.discharge_attachment_ids
+        if not attachments:
+            raise UserError(_("Aucune décharge n'est jointe à ce chèque."))
+        if len(self) == 1 and len(attachments) == 1:
+            return {
+                'type': 'ir.actions.act_url',
+                'url': '/web/content/%d?download=false' % attachments.id,
+                'target': 'new',
+            }
+        return attachments._action_preview_documents(_("Décharges signées"))
+
+    def action_print_discharge_form(self):
+        """Décharge pré-remplie, à faire signer par le bénéficiaire."""
+        return self.env.ref(
+            'ivorycocoa_secretariat.action_report_cheque_discharge'
+        ).report_action(self)
+
+    def action_view_check(self):
+        """Le chèque dans le module Paiements (comptables uniquement)."""
+        self.ensure_one()
+        if not self.env.user.has_group('payment_request_validation.group_payment_user'):
+            raise AccessError(_("Le détail du chèque est réservé aux comptables."))
+        return {
+            'type': 'ir.actions.act_window',
+            'res_model': 'payment.request.check',
+            'res_id': self.check_id.id,
+            'view_mode': 'form',
+            'views': [(self.env.ref(
+                'payment_request_validation.payment_request_check_detailed_form_view').id,
+                'form')],
+        }
+
+    def _notify_done(self, message):
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'message': message,
+                'type': 'success',
+                'sticky': False,
+                'next': {'type': 'ir.actions.act_window_close'},
+            },
+        }
+
+    # ------------------------------------------------------------------
+    # Confirmation de la remise (appelée par l'assistant)
+    # ------------------------------------------------------------------
+    def _confirm_delivery(self, delivered_date, recipient_name, recipient_id_number,
+                          recipient_phone, uploads, note=False):
+        """Marque ``self`` comme remis.
+
+        ``uploads`` : liste de ``(nom, données base64, type MIME)``. Chaque
+        fiche reçoit SA copie de la décharge (le fichier lui-même n'est stocké
+        qu'une fois : Odoo dédoublonne par empreinte), et la demande de
+        paiement du chèque en reçoit une aussi, pour les comptables.
+        """
+        self._check_user_can_act()
+        if not self:
+            raise UserError(_("Aucun chèque à confirmer."))
+        not_pending = self.filtered(lambda d: d.state != 'to_deliver')
+        if not_pending:
+            raise UserError(_(
+                "Ces chèques ne sont plus « à remettre » : %s",
+                ", ".join(not_pending.mapped('name'))))
+        today = fields.Date.context_today(self)
+        if not delivered_date:
+            raise UserError(_("Indiquez la date de remise."))
+        if delivered_date > today:
+            raise UserError(_("La date de remise ne peut pas être dans le futur."))
+        too_early = self.filtered(
+            lambda d: d.emission_date and delivered_date < d.emission_date)
+        if too_early:
+            raise UserError(_(
+                "Date de remise antérieure à l'émission du chèque : %s",
+                ", ".join("%s (émis le %s)" % (d.name, format_date(self.env, d.emission_date))
+                          for d in too_early)))
+        recipient_name = (recipient_name or "").strip()
+        if not recipient_name:
+            raise UserError(_("Indiquez à qui le chèque a été remis."))
+        for name, _data, mimetype in uploads:
+            if not (mimetype or '').startswith(DISCHARGE_MIMETYPES):
+                raise UserError(_(
+                    "« %s » n'est ni un PDF ni une image : joignez le scan ou la "
+                    "photo de la décharge signée.", name))
+        required = self.filtered('tracking_required')
+        if required and not uploads:
+            raise UserError(_(
+                "La décharge signée est obligatoire pour la destination %s : "
+                "joignez son scan ou sa photo.",
+                ", ".join(required.mapped('destination_id.name'))))
+
+        trusted = self._trusted()
+        Attachment = self.env['ir.attachment'].sudo()
+        stamp = fields.Datetime.now()
+        for delivery in trusted:
+            attachments = Attachment.browse()
+            for index, (name, data, mimetype) in enumerate(uploads, start=1):
+                attachments |= Attachment.create({
+                    'name': delivery._discharge_file_name(name, index, len(uploads)),
+                    'datas': data,
+                    'mimetype': mimetype,
+                    'res_model': delivery._name,
+                    'res_id': delivery.id,
+                    'description': _("Décharge signée — %s", delivery.name),
+                })
+            delivery.write({
+                'state': 'delivered',
+                'delivered_date': delivered_date,
+                'delivered_by_id': self.env.user.id,
+                'delivery_recorded_on': stamp,
+                'recipient_name': recipient_name,
+                'recipient_id_number': (recipient_id_number or "").strip() or False,
+                'recipient_phone': (recipient_phone or "").strip() or False,
+                'discharge_attachment_ids': [(6, 0, attachments.ids)],
+                'received_date': delivery.received_date or stamp,
+                'received_by_id': delivery.received_by_id.id or self.env.user.id,
+            })
+            if note:
+                delivery.note = "\n".join(filter(None, [delivery.note, note]))
+            body = _(
+                "Chèque remis le %(date)s à %(recipient)s%(id)s.",
+                date=format_date(self.env, delivered_date),
+                recipient=recipient_name,
+                id=(_(" (pièce n° %s)", recipient_id_number) if recipient_id_number else ""))
+            delivery.message_post(
+                body=body, attachment_ids=attachments.ids,
+                subtype_xmlid='mail.mt_note')
+            delivery._post_on_payment_request(body, attachments)
+            delivery._clear_alert_activities()
+        return True
+
+    def _discharge_file_name(self, original, index, total):
+        """« Décharge chèque 1234567 - BENEFICIAIRE - 2026-12-07.pdf » : on
+        retrouve la décharge en cherchant le numéro du chèque."""
+        self.ensure_one()
+        extension = ''
+        if original and '.' in original:
+            extension = '.' + original.rsplit('.', 1)[1].lower()[:5]
+        suffix = (" (%d)" % index) if total > 1 else ""
+        return "Décharge chèque %s - %s - %s%s%s" % (
+            self.check_number or self.id,
+            (self.beneficiary or "").strip()[:60],
+            fields.Date.to_string(fields.Date.context_today(self)),
+            suffix, extension)
+
+    def _post_on_payment_request(self, body, attachments):
+        """La décharge rejoint aussi la demande de paiement : le comptable la
+        retrouve sans passer par le secrétariat."""
+        self.ensure_one()
+        request = self.check_id.payment_request_id.sudo()
+        if not request:
+            return
+        copies = self.env['ir.attachment'].sudo().browse()
+        for attachment in attachments:
+            copies |= attachment.copy({
+                'res_model': request._name, 'res_id': request.id})
+        request.message_post(
+            body=_("📨 Secrétariat %(destination)s — %(name)s : %(body)s",
+                   destination=self.destination_id.name, name=self.name,
+                   body=body),
+            attachment_ids=copies.ids,
+            subtype_xmlid='mail.mt_note')
+
+    # ------------------------------------------------------------------
+    # Annulation d'une remise (Responsable du secrétariat)
+    # ------------------------------------------------------------------
+    def _reset_to_deliver(self, reason):
+        self.ensure_one()
+        if not self.env.user.has_group('ivorycocoa_secretariat.group_secretariat_manager'):
+            raise AccessError(_(
+                "Seul le Responsable du secrétariat peut annuler une remise."))
+        reason = (reason or "").strip()
+        if len(reason) < 5:
+            raise UserError(_("Expliquez en quelques mots pourquoi la remise est annulée."))
+        if self.state != 'delivered':
+            raise UserError(_("Ce chèque n'est pas marqué remis."))
+        trusted = self._trusted()
+        old = _("remis le %(date)s à %(recipient)s",
+                date=format_date(self.env, self.delivered_date),
+                recipient=self.recipient_name or "?")
+        trusted.write({
+            'state': 'to_deliver',
+            'delivered_date': False,
+            'delivered_by_id': False,
+            'delivery_recorded_on': False,
+            'recipient_name': False,
+            'recipient_id_number': False,
+            'recipient_phone': False,
+            # La décharge reste dans l'historique (chatter), plus sur la fiche.
+            'discharge_attachment_ids': [(5, 0, 0)],
+            'reset_count': self.reset_count + 1,
+        })
+        trusted.message_post(
+            body=_("↩️ Remise annulée (%(old)s). Motif : %(reason)s",
+                   old=old, reason=reason),
+            subtype_xmlid='mail.mt_note')
+        return True
+
+    # ------------------------------------------------------------------
+    # Synchronisation avec le chèque (appelée par payment.request.check)
+    # ------------------------------------------------------------------
+    @api.model
+    def _sync_checks(self, checks):
+        """Crée, réactive, déplace ou met « sans objet » les fiches de remise
+        de ``checks`` d'après leur état et leur destination."""
+        if not checks:
+            return
+        Delivery = self.sudo().with_context(**{SYNC_CONTEXT: True})
+        checks = checks.sudo().exists()
+        existing = Delivery.search([('check_id', 'in', checks.ids)])
+        by_check = {delivery.check_id.id: delivery for delivery in existing}
+        to_create = []
+        for check in checks:
+            delivery = by_check.get(check.id)
+            destination = check.secretariat_destination_id
+            emitted = check.state in ('printed', 'issued')
+            if destination and emitted:
+                if not delivery:
+                    to_create.append({'check_id': check.id,
+                                      'destination_id': destination.id})
+                    continue
+                if delivery.state == 'cancelled' and delivery.auto_cancelled:
+                    delivery.write({'state': 'to_deliver', 'auto_cancelled': False,
+                                    'cancel_reason': False})
+                    delivery.message_post(
+                        body=_("Chèque de nouveau émis : il est à remettre."),
+                        subtype_xmlid='mail.mt_note')
+                if delivery.destination_id != destination and delivery.state != 'delivered':
+                    previous = delivery.destination_id
+                    delivery.write({'destination_id': destination.id})
+                    delivery._clear_alert_activities()
+                    delivery.message_post(
+                        body=_("Chèque réadressé : %(old)s → %(new)s.",
+                               old=previous.name, new=destination.name),
+                        subtype_xmlid='mail.mt_note')
+                continue
+            if not delivery:
+                continue
+            if delivery.state == 'to_deliver':
+                if check.state == 'cancelled':
+                    reason = _("Chèque annulé")
+                elif not destination:
+                    reason = _("Destination retirée par la comptabilité")
+                else:
+                    reason = _("Chèque revenu à l'état « %s »",
+                               dict(check._fields['state']._description_selection(
+                                   self.env)).get(check.state, check.state))
+                delivery.write({'state': 'cancelled', 'auto_cancelled': True,
+                                'cancel_reason': reason})
+                delivery._clear_alert_activities()
+                delivery.message_post(body=_("Sans objet : %s.", reason),
+                                      subtype_xmlid='mail.mt_note')
+            elif (delivery.state == 'delivered' and check.state == 'cancelled'
+                  and not delivery.anomaly_notified):
+                delivery.write({'anomaly_notified': True})
+                delivery._schedule_anomaly_activity()
+        if to_create:
+            created = Delivery.create(to_create)
+            for delivery in created:
+                delivery.message_post(
+                    body=_("Chèque transmis au %(destination)s pour remise à "
+                           "%(beneficiary)s (%(amount)s).",
+                           destination=delivery.destination_id.name,
+                           beneficiary=delivery.beneficiary,
+                           amount=format_amount(self.env, delivery.amount,
+                                                delivery.currency_id)),
+                    subtype_xmlid='mail.mt_note')
+
+    # ------------------------------------------------------------------
+    # Activités et relances
+    # ------------------------------------------------------------------
+    def _activity_type(self, xmlid):
+        return self.env.ref('ivorycocoa_secretariat.%s' % xmlid, raise_if_not_found=False)
+
+    def _clear_alert_activities(self):
+        activity_type = self._activity_type('mail_activity_cheque_to_deliver')
+        if not activity_type:
+            return
+        self.env['mail.activity'].sudo().search([
+            ('res_model', '=', self._name),
+            ('res_id', 'in', self.ids),
+            ('activity_type_id', '=', activity_type.id),
+        ]).unlink()
+
+    def _schedule_anomaly_activity(self):
+        """Chèque annulé alors qu'il a déjà été remis : le bénéficiaire a un
+        chèque sans valeur entre les mains. Le responsable doit le récupérer."""
+        activity_type = self._activity_type('mail_activity_cheque_anomaly')
+        managers = self.env.ref(
+            'ivorycocoa_secretariat.group_secretariat_manager').users.filtered(
+                lambda u: not u.share and u.active and u.id != self.env.ref('base.user_root').id)
+        for delivery in self.sudo():
+            users = (delivery.destination_id.user_ids | managers)[:5] or self.env.user
+            for user in users:
+                delivery.activity_schedule(
+                    activity_type_id=activity_type.id if activity_type else False,
+                    summary=_("Chèque annulé après sa remise : le récupérer"),
+                    note=_("Le chèque %(name)s a été annulé par la comptabilité "
+                           "alors qu'il a été remis le %(date)s à %(recipient)s.",
+                           name=delivery.name,
+                           date=format_date(self.env, delivery.delivered_date),
+                           recipient=delivery.recipient_name or "?"),
+                    user_id=user.id)
+
+    @api.model
+    def _cron_send_alerts(self):
+        """Relances quotidiennes des chèques qui tardent à être remis.
+
+        * Critique : une activité « Chèque à remettre » par secrétaire, une
+          seule fois par chèque (elle disparaît à la remise).
+        * Récapitulatif : un message par destination et par jour, seulement
+          s'il y a des chèques en retard.
+        """
+        today = fields.Date.context_today(self)
+        activity_type = self._activity_type('mail_activity_cheque_to_deliver')
+        Activity = self.env['mail.activity'].sudo()
+        destinations = self.env['secretariat.cheque.destination'].sudo().search(
+            [('tracking_required', '=', True)])
+        for destination in destinations:
+            overdue = self.sudo().search([
+                ('destination_id', '=', destination.id),
+                ('state', '=', 'to_deliver'),
+                ('alert_level', 'in', ('alert', 'critical')),
+            ], order='emission_date asc, id asc')
+            if not overdue:
+                continue
+            secretaries = destination.user_ids.filtered(lambda u: u.active)
+            critical = overdue.filtered(lambda d: d.alert_level == 'critical')
+            if activity_type and secretaries:
+                existing = Activity.search([
+                    ('res_model', '=', self._name),
+                    ('res_id', 'in', critical.ids),
+                    ('activity_type_id', '=', activity_type.id),
+                ])
+                flagged = {(a.res_id, a.user_id.id) for a in existing}
+                for delivery in critical:
+                    for user in secretaries:
+                        if (delivery.id, user.id) in flagged:
+                            continue
+                        delivery.activity_schedule(
+                            activity_type_id=activity_type.id,
+                            date_deadline=today,
+                            summary=_("Chèque à remettre depuis %d jours",
+                                      delivery.age_days),
+                            note=_("%(name)s — %(amount)s, émis le %(date)s.",
+                                   name=delivery.name,
+                                   amount=format_amount(self.env, delivery.amount,
+                                                        delivery.currency_id),
+                                   date=format_date(self.env, delivery.emission_date)),
+                            user_id=user.id)
+            if destination.notify_daily and destination.last_alert_date != today:
+                recipients = (secretaries | destination.alert_user_ids).filtered(
+                    lambda u: u.active).partner_id
+                if recipients:
+                    destination.message_post(
+                        body=destination._alert_digest_html(overdue),
+                        subject=_("%(count)d chèque(s) en attente de remise — %(name)s",
+                                  count=len(overdue), name=destination.name),
+                        partner_ids=recipients.ids,
+                        subtype_xmlid='mail.mt_comment',
+                        message_type='comment')
+                destination.last_alert_date = today
+        return True

@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <!-- ================================================================
+         DEMANDE DE PAIEMENT — lignes de chèques
+         La ligne n'est éditable qu'au brouillon ; après, le bouton 📍
+         ouvre l'assistant « Destination », seul champ encore modifiable.
+         ================================================================ -->
+    <record id="payment_request_form_cheque_destination" model="ir.ui.view">
+        <field name="name">payment.request.form.cheque.destination</field>
+        <field name="model">payment.request</field>
+        <field name="inherit_id" ref="payment_request_validation.payment_request_form_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//button[@name='action_batch_print_checks']" position="after">
+                <button name="action_secretariat_cheque_destinations"
+                        type="object"
+                        string="📍 Destinations"
+                        class="btn btn-sm btn-secondary"
+                        title="Choisir le secrétariat qui remettra chaque chèque"
+                        invisible="check_count == 0 or state in ('cancelled', 'rejected', 'expired')"/>
+            </xpath>
+            <xpath expr="//field[@name='check_ids']/tree/field[@name='partner_id']" position="after">
+                <field name="company_id" column_invisible="1"/>
+                <field name="secretariat_destination_id"
+                       options="{'no_create': True, 'no_open': True}"
+                       optional="show"/>
+                <field name="secretariat_delivery_state"
+                       widget="badge" optional="show"
+                       decoration-info="secretariat_delivery_state == 'to_deliver'"
+                       decoration-success="secretariat_delivery_state == 'delivered'"
+                       invisible="secretariat_delivery_state == 'none'"/>
+            </xpath>
+            <xpath expr="//field[@name='check_ids']/tree/button[@name='action_view_details']" position="before">
+                <button name="action_secretariat_set_destination"
+                        type="object"
+                        icon="fa-map-marker"
+                        class="btn-link text-secondary"
+                        title="Destination du chèque (secrétariat qui le remet)"
+                        invisible="state == 'cancelled' or secretariat_delivery_state == 'delivered'"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- ================================================================
+         CHÈQUES — liste, formulaire détaillé, recherche
+         ================================================================ -->
+    <record id="payment_request_check_tree_cheque_destination" model="ir.ui.view">
+        <field name="name">payment.request.check.tree.cheque.destination</field>
+        <field name="model">payment.request.check</field>
+        <field name="inherit_id" ref="payment_request_validation.payment_request_check_tree_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='partner_id']" position="after">
+                <field name="company_id" column_invisible="1"/>
+                <field name="secretariat_destination_id" optional="show"/>
+                <field name="secretariat_delivery_state" widget="badge" optional="show"
+                       decoration-info="secretariat_delivery_state == 'to_deliver'"
+                       decoration-success="secretariat_delivery_state == 'delivered'"
+                       invisible="secretariat_delivery_state == 'none'"/>
+                <field name="secretariat_delivered_date" optional="hide"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="payment_request_check_form_cheque_destination" model="ir.ui.view">
+        <field name="name">payment.request.check.form.cheque.destination</field>
+        <field name="model">payment.request.check</field>
+        <field name="inherit_id" ref="payment_request_validation.payment_request_check_detailed_form_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='check_date']/.." position="after">
+                <group string="Remise par le secrétariat" name="secretariat_delivery">
+                    <field name="company_id" invisible="1"/>
+                    <field name="secretariat_destination_id"
+                           options="{'no_create': True}"
+                           readonly="state == 'cancelled' or secretariat_delivery_state == 'delivered'"/>
+                    <field name="secretariat_delivery_state"
+                           invisible="secretariat_delivery_state == 'none'"/>
+                    <field name="secretariat_delivered_date"
+                           invisible="secretariat_delivery_state != 'delivered'"/>
+                    <field name="secretariat_recipient_name"
+                           invisible="secretariat_delivery_state != 'delivered'"/>
+                    <field name="secretariat_has_discharge"
+                           invisible="secretariat_delivery_state != 'delivered'"/>
+                    <button name="action_secretariat_view_delivery" type="object"
+                            string="Voir la fiche de remise" class="btn-link ps-0"
+                            colspan="2"
+                            invisible="secretariat_delivery_state == 'none'"/>
+                </group>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="payment_request_check_search_cheque_destination" model="ir.ui.view">
+        <field name="name">payment.request.check.search.cheque.destination</field>
+        <field name="model">payment.request.check</field>
+        <field name="inherit_id" ref="payment_request_validation.payment_request_check_search_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='partner_id']" position="after">
+                <field name="secretariat_destination_id"/>
+            </xpath>
+            <xpath expr="//filter[@name='draft']" position="after">
+                <separator/>
+                <filter name="secretariat_no_destination" string="Émis sans destination"
+                        domain="[('state', 'in', ('printed', 'issued')), ('secretariat_destination_id', '=', False)]"/>
+                <filter name="secretariat_to_deliver" string="À remettre par le secrétariat"
+                        domain="[('secretariat_delivery_state', '=', 'to_deliver')]"/>
+                <filter name="secretariat_delivered" string="Remis par le secrétariat"
+                        domain="[('secretariat_delivery_state', '=', 'delivered')]"/>
+            </xpath>
+            <xpath expr="//filter[@name='group_state']" position="after">
+                <filter name="group_secretariat_destination" string="Destination"
+                        context="{'group_by': 'secretariat_destination_id'}"/>
+            </xpath>
+        </field>
+    </record>
+
+</odoo>

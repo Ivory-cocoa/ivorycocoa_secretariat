@@ -84,6 +84,7 @@ class SecretariatDashboard(models.AbstractModel):
     _SECTIONS = (
         ('fuel', 'secretariat.dashboard.fuel'),
         ('billing', 'secretariat.dashboard.billing'),
+        ('cheques', 'secretariat.dashboard.cheque'),
     )
 
     # =========================================================================

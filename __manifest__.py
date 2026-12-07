@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.3.0.0',
+    'version': '17.0.4.0.0',
     'category': 'Administration',
-    'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations",
+    'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
 Secrétariat
 ===========
@@ -67,6 +67,30 @@ du mois.
   mois par mois et station par station.
 * **Station par défaut** paramétrable, pré-remplie à la saisie.
 
+Fonctionnalité 3 — Remise des chèques
+-------------------------------------
+ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
+
+* **Destinations** : chaque secrétariat a ses secrétaires, ses fournisseurs
+  rattachés (destination proposée par défaut à l'émission du chèque) et dit si
+  le **suivi est obligatoire** (décharge exigée, relances) ou facultatif.
+* **Comptable** : la destination se choisit sur la ligne du chèque, et reste
+  modifiable après validation de la demande jusqu'à la remise (bouton 📍 sur
+  la ligne, « 📍 Destinations » sur la demande, action groupée sur la liste).
+* **Fiche de remise** créée toute seule dès que le chèque est émis (imprimé,
+  ou déclaré émis hors Odoo) ; mise « sans objet » s'il est annulé ou remis
+  au brouillon, réactivée s'il est de nouveau émis.
+* **Secrétaire** : ne voit que les chèques de ses destinations ; accuse
+  réception, imprime la décharge pré-remplie, confirme la remise avec la
+  décharge signée (scan ou photo) — un seul document pour plusieurs chèques
+  d'un même bénéficiaire. La décharge est aussi jointe à la demande de
+  paiement, pour la comptabilité.
+* **Tableau de bord** de la remise, recherche des chèques et des décharges
+  (aperçu en un clic), analyse des délais.
+* **Relances** : délais d'alerte et critique par destination ; chaque matin,
+  activité sur les chèques critiques et récapitulatif des chèques en retard.
+  Chèque annulé APRÈS sa remise : activité pour le récupérer.
+
 Profils
 -------
 
@@ -82,6 +106,7 @@ Profils
         'base',
         'mail',
         'hr',
+        'payment_request_validation',
     ],
     'external_dependencies': {
         'python': ['openpyxl'],
@@ -90,15 +115,18 @@ Profils
         # Security
         'security/secretariat_security.xml',
         'security/ir.model.access.csv',
+        'security/secretariat_cheque_security.xml',
         # Data
         'data/secretariat_sequence_data.xml',
         'data/secretariat_fuel_data.xml',
+        'data/secretariat_cheque_data.xml',
         # Reports (les actions sont référencées par les vues)
         'report/secretariat_report_actions.xml',
         'report/secretariat_fuel_voucher_templates.xml',
         'report/secretariat_fuel_monthly_templates.xml',
         'report/secretariat_fuel_invoice_templates.xml',
         'report/secretariat_fuel_invoice_annual_templates.xml',
+        'report/secretariat_cheque_discharge_templates.xml',
         # Views
         'views/secretariat_fuel_type_views.xml',
         'views/secretariat_vehicle_views.xml',
@@ -107,6 +135,10 @@ Profils
         'views/secretariat_fuel_invoice_views.xml',
         'views/secretariat_dashboard_views.xml',
         'views/secretariat_config_settings_views.xml',
+        'views/secretariat_cheque_destination_views.xml',
+        'views/secretariat_cheque_delivery_views.xml',
+        'views/secretariat_cheque_dashboard_views.xml',
+        'views/payment_request_check_views.xml',
         # Wizards
         'wizards/secretariat_fuel_import_wizard_views.xml',
         'wizards/secretariat_fuel_export_wizard_views.xml',
@@ -115,6 +147,7 @@ Profils
         'wizards/secretariat_fuel_invoice_generate_wizard_views.xml',
         'wizards/secretariat_fuel_invoice_annual_wizard_views.xml',
         'wizards/secretariat_settings_wizard_views.xml',
+        'wizards/secretariat_cheque_wizards_views.xml',
         # Menus (en dernier : référencent les actions ci-dessus)
         'views/secretariat_menu_views.xml',
     ],
@@ -123,6 +156,9 @@ Profils
             'ivorycocoa_secretariat/static/src/css/secretariat_dashboard.css',
             'ivorycocoa_secretariat/static/src/js/secretariat_dashboard.js',
             'ivorycocoa_secretariat/static/src/xml/secretariat_dashboard.xml',
+            'ivorycocoa_secretariat/static/src/css/secretariat_cheque_dashboard.css',
+            'ivorycocoa_secretariat/static/src/js/secretariat_cheque_dashboard.js',
+            'ivorycocoa_secretariat/static/src/xml/secretariat_cheque_dashboard.xml',
         ],
     },
     'post_init_hook': 'post_init_hook',

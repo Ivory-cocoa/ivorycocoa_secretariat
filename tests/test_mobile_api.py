@@ -104,7 +104,7 @@ class TestMobileApi(HttpCase, ChequeDeliveryCommon):
         self.assertEqual(check['decision'], 'confirm')
 
         payload = {'check_id': check['id'], 'delivery_ids': delivery.ids,
-                   'recipient_name': 'Jean KOUASSI', 'recipient_id_number': 'CI001',
+                   'recipient_name': 'Jean KOUASSI', 'recipient_id_number': 'CI0012345',
                    'recipient_phone': '0707070707'}
         response = self._post('/deliveries/confirm', payload, token)
         self.assertEqual(response.status_code, 200, response.text)

@@ -62,6 +62,8 @@ ALERT_LEVELS = [
 
 #: Formats acceptés pour une décharge : un scan (PDF) ou une photo.
 DISCHARGE_MIMETYPES = ('application/pdf', 'image/')
+#: Caractères (lettres ou chiffres) au moins dans un numéro de pièce.
+ID_NUMBER_MIN_CHARS = 5
 
 
 def _api_dt(value):
@@ -500,6 +502,16 @@ class SecretariatChequeDelivery(models.Model):
     # ------------------------------------------------------------------
     # Confirmation de la remise (appelée par l'assistant)
     # ------------------------------------------------------------------
+    @api.model
+    def _check_recipient_id_number(self, recipient_id_number):
+        """La pièce d'identité de la personne qui reçoit le chèque figure
+        toujours sur la décharge : son numéro est exigé à chaque remise."""
+        from .discharge_reader import id_number_key
+        if len(id_number_key(recipient_id_number)) < ID_NUMBER_MIN_CHARS:
+            raise UserError(_(
+                "Indiquez le numéro de la pièce d'identité de la personne qui "
+                "reçoit le chèque (CNI, passeport…) : il figure sur la décharge."))
+
     def _confirm_delivery(self, delivered_date, recipient_name, recipient_id_number,
                           recipient_phone, uploads, note=False):
         """Marque ``self`` comme remis.
@@ -532,6 +544,7 @@ class SecretariatChequeDelivery(models.Model):
         recipient_name = (recipient_name or "").strip()
         if not recipient_name:
             raise UserError(_("Indiquez à qui le chèque a été remis."))
+        self._check_recipient_id_number(recipient_id_number)
         for name, _data, mimetype in uploads:
             if not (mimetype or '').startswith(DISCHARGE_MIMETYPES):
                 raise UserError(_(
@@ -910,6 +923,11 @@ class SecretariatChequeDelivery(models.Model):
                 continue
             state = {'match': 'ok', 'uncertain': 'review',
                      'poor_photo': 'review'}.get(check.verdict, 'alert')
+            identity = check._identity(delivery.recipient_id_number or '')
+            if identity['message']:
+                check.reasons = "\n".join(filter(None, [check.reasons, identity['message']]))
+                if state == 'ok':
+                    state = 'review'
             trusted.write({'discharge_check_id': check.id,
                            'discharge_ai_state': state,
                            'discharge_ai_retries': 0})

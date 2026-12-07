@@ -395,6 +395,9 @@ class SecretariatMobileApi(http.Controller):
         form = request.httprequest.form
         ids = _ids(form.get('delivery_ids'))
         client_uuid = (form.get('client_uuid') or '').strip()[:64] or None
+        # Pièce saisie avant la photo (application 1.0.3+) : confrontée à
+        # celle écrite sur la décharge dès la réponse.
+        id_number = form.get('recipient_id_number')
         deliveries = request.env['secretariat.cheque.delivery'].browse(ids).exists()
         if not deliveries or len(deliveries) != len(set(ids)):
             return fail('VALIDATION', _("Chèque introuvable."), 404)
@@ -402,7 +405,7 @@ class SecretariatMobileApi(http.Controller):
         if client_uuid:
             existing = Check.sudo().search([('client_uuid', '=', client_uuid)], limit=1)
             if existing and existing.user_id == user:
-                return ok(existing.with_env(request.env)._to_api(deliveries))
+                return ok(existing.with_env(request.env)._to_api(deliveries, id_number))
         files = []
         for storage in request.httprequest.files.getlist('photos'):
             raw = storage.read(MAX_PHOTO_BYTES + 1)
@@ -417,7 +420,7 @@ class SecretariatMobileApi(http.Controller):
             return fail('TOO_MANY', _("Trop de contrôles en une heure : patientez un peu."), 429)
         check = Check._create_and_run(deliveries, files, channel='mobile',
                                       client_uuid=client_uuid)
-        return ok(check._to_api(deliveries))
+        return ok(check._to_api(deliveries, id_number))
 
     def _check(self, check_id, user):
         check = request.env['secretariat.cheque.discharge.check'].browse(int(check_id)).exists()
@@ -429,10 +432,10 @@ class SecretariatMobileApi(http.Controller):
 
     @_route('/discharge-checks/<int:check_id>', ['GET'])
     @endpoint()
-    def get_check(self, check_id, user=None, delivery_ids='', **kw):
+    def get_check(self, check_id, user=None, delivery_ids='', recipient_id_number=None, **kw):
         check = self._check(check_id, user)
         chosen = request.env['secretariat.cheque.delivery'].browse(_ids(delivery_ids)).exists()
-        return ok(check._to_api(chosen or check.delivery_id))
+        return ok(check._to_api(chosen or check.delivery_id, recipient_id_number))
 
     @_route('/deliveries/confirm', ['POST'])
     @endpoint()

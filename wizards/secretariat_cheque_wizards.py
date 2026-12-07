@@ -186,7 +186,8 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
         help="Le bénéficiaire, ou la personne qui retire le chèque pour lui.")
     recipient_id_number = fields.Char(
         string="Pièce d'identité",
-        help="Numéro de la CNI, du passeport ou de la carte professionnelle.")
+        help="Numéro de la CNI, du passeport ou de la carte professionnelle "
+             "de la personne qui reçoit le chèque. Il figure sur la décharge.")
     recipient_phone = fields.Char(string="Téléphone")
     attachment_ids = fields.Many2many(
         'ir.attachment',
@@ -277,6 +278,7 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
         files, uploads = self._uploads()
         Check = self.env['secretariat.cheque.discharge.check']
         deliveries = self.delivery_ids
+        deliveries._check_recipient_id_number(self.recipient_id_number)
         if uploads and Check._ai_active(deliveries):
             # Même règle que l'application mobile : la photo est d'abord lue
             # et confrontée aux chèques.
@@ -286,7 +288,8 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
                     deliveries, [(a.name, a.raw, a.mimetype) for a in files],
                     channel='web')
                 self.check_key = key
-            decision = self.check_id._decision(deliveries)
+            decision = self.check_id._decision(
+                deliveries, id_number=self.recipient_id_number or '')
             self.ai_decision = decision['action']
             self.ai_message = decision['message']
             ready = decision['action'] == 'confirm' or (

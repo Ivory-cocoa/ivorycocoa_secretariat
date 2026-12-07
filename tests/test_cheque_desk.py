@@ -199,6 +199,58 @@ class TestChequeDesk(ChequeDeliveryCommon):
         with self.assertRaises(AccessError):
             self._desk(self.sec_abj).desk_check_decision(check['id'], delivery.ids)
 
+    def test_piece_d_identite_exigee(self):
+        """Elle figure toujours sur la décharge : exigée à chaque remise, même
+        sans contrôle par l'IA et même pour le bénéficiaire en personne."""
+        self.dest_sp.sudo().discharge_ai_mode = 'off'
+        delivery = self._delivery()
+        files = [{'name': 'scan.pdf', 'mimetype': 'application/pdf', 'data': B64_PDF}]
+        for id_number in ('', 'CNI', 'CNI 12'):
+            with self.assertRaises(UserError, msg=repr(id_number)):
+                self._desk().desk_confirm(self._values(
+                    delivery, files=files, recipient_id_number=id_number))
+        self.assertEqual(delivery.state, 'to_deliver')
+
+    def test_piece_confrontee_a_la_decharge(self):
+        delivery = self._delivery()
+        other_id = self._read_as(delivery, id_number='CI9988776')
+        with patch(READ, return_value=(other_id, META)):
+            check = self._desk().desk_check(delivery.ids, self._photo(), 'CNI CI0012345')
+        self.assertEqual(check['id_result'], 'mismatch')
+        self.assertEqual(check['recipient_id_read'], 'CI9988776')
+        self.assertEqual(check['id_document_name'], 'KOUASSI Jean')
+        self.assertEqual(check['decision'], 'reason',
+                         "Pièce différente : remise possible, mais justifiée.")
+        self.assertIn('CI9988776', check['message'])
+        # La secrétaire corrige la pièce saisie : la décision suit.
+        fixed = self._desk().desk_check_decision(check['id'], delivery.ids, 'CNI CI9988776')
+        self.assertEqual(fixed['decision'], 'confirm')
+        # Le serveur décide avec la pièce envoyée à la confirmation.
+        with self.assertRaises(UserError):
+            self._desk().desk_confirm(self._values(delivery, check_id=check['id']))
+        done = self._desk().desk_confirm(self._values(
+            delivery, check_id=check['id'], reason="Pièce vérifiée : numéro mal recopié."))
+        self.assertEqual(done['state'], 'review')
+
+    def test_piece_absente_de_la_decharge(self):
+        delivery = self._delivery()
+        with patch(READ, return_value=(self._read_as(delivery, id_number=None), META)):
+            check = self._desk().desk_check(delivery.ids, self._photo(), 'CNI CI0012345')
+        self.assertEqual(check['id_result'], 'unread')
+        self.assertFalse(check['id_document_seen'])
+        self.assertFalse(check['id_document_expiry'], "Rien d'une pièce non vue.")
+        self.assertEqual(check['decision'], 'reason')
+        self.assertIn("photocopie de la pièce", check['message'])
+        # Pièce photocopiée mais numéro illisible : à comparer de ses yeux.
+        with patch(READ, return_value=(self._read_as(delivery, id_number=''), META)):
+            blurred = self._desk().desk_check(delivery.ids, self._photo(), 'CNI CI0012345')
+        self.assertEqual(blurred['decision'], 'reason')
+        self.assertIn("illisible", blurred['message'])
+        # Écriture approchante (un chiffre mal lu) : acceptée.
+        with patch(READ, return_value=(self._read_as(delivery, id_number='CI0012845'), META)):
+            near = self._desk().desk_check(delivery.ids, self._photo(), 'CNI CI0012345')
+        self.assertEqual((near['id_result'], near['decision']), ('near', 'confirm'))
+
     def test_ouvrir_le_guichet_depuis_la_fiche(self):
         delivery = self._delivery()
         action = delivery.with_user(self.sec_sp).action_open_desk()

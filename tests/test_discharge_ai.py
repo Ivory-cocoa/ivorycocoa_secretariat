@@ -28,7 +28,9 @@ READ = 'odoo.addons.ivorycocoa_secretariat.models.discharge_reader.read_discharg
 
 def transcription(number='7100001', amount='1 250 000', payee='COOPERATIVE SAN PEDRO TEST',
                   kind='discharge_with_cheque_copy', signature=True, legibility='good',
-                  copies=None, photocopy=True, **extra):
+                  copies=None, photocopy=True, id_number='CI0012345', **extra):
+    """Lecture simulée. ``id_number`` : numéro de la pièce d'identité
+    photocopiée sur la décharge ; None = pas de photocopie de pièce."""
     if copies is None:
         copies = [{'cheque_number': number, 'micr_line': '', 'amount_figures': amount,
                    'amount_words': '', 'currency': 'F CFA', 'payee': payee, 'bank': 'BRT',
@@ -38,6 +40,10 @@ def transcription(number='7100001', amount='1 250 000', payee='COOPERATIVE SAN P
         'document_kind': kind, 'cheque_copies': copies, 'form_references': [],
         'recipient_signature_present': signature, 'recipient_name_written': 'Jean KOUASSI',
         'recipient_id_number_written': '', 'date_written': '', 'photo_issues': [],
+        'id_document': {
+            'present': id_number is not None, 'kind': 'cni' if id_number is not None else 'none',
+            'number': id_number or '', 'surname': 'KOUASSI', 'given_names': 'Jean',
+            'expiry_date': '12/05/2030', 'legibility': 'good'},
         'overall_legibility': legibility, 'comments': '', **extra,
     })
 
@@ -69,6 +75,35 @@ class TestDischargeComparison(TransactionCase):
         self.assertEqual(reader.compare_number('7100001', {'cheque_number': '5523410'}),
                          'mismatch')
         self.assertEqual(reader.compare_number('7100001', {'cheque_number': ''}), 'unread')
+
+    def test_pieces_d_identite(self):
+        cmp = reader.compare_id_number
+        self.assertEqual(cmp('CNI CI0012345', 'CI 0012-345'), 'match')
+        self.assertEqual(cmp('CNI CI0012345', 'CNI n° CI0012345'), 'match',
+                         "Le type de pièce et la ponctuation ne comptent pas.")
+        self.assertEqual(cmp('CI0012345', '0012345'), 'match',
+                         "Préfixe de série écrit d'un seul côté.")
+        self.assertEqual(cmp('CNI C0012345', 'CO012345'), 'match',
+                         "O et 0, I et 1 se confondent à la main.")
+        self.assertEqual(cmp('CNI CI0012345', 'CI0012845'), 'near')
+        self.assertEqual(cmp('CNI CI0012345', 'CI9988776'), 'mismatch')
+        self.assertEqual(cmp('CNI CI0012345', ''), 'unread')
+        self.assertEqual(cmp('CNI CI0012345', 'CNI'), 'unread',
+                         "Le type seul, sans numéro, n'est pas une pièce.")
+
+    def test_lecture_de_la_piece_photocopiee(self):
+        result = transcription()
+        self.assertEqual(reader.id_document_reading(result), ('CI0012345', 'KOUASSI Jean', True))
+        self.assertTrue(reader.SCHEMA['properties']['id_document']['properties']['number'])
+        self.assertIn("PIÈCE D'IDENTITÉ", reader.SYSTEM_PROMPT)
+        self.assertIn("TITULAIRE", reader.SYSTEM_PROMPT,
+                      "La signature imprimée sur la pièce ne compte pas.")
+        # Sans photocopie de pièce : repli sur un numéro écrit à la main.
+        written = transcription(id_number=None, recipient_id_number_written='CI0012345')
+        self.assertEqual(reader.id_document_reading(written), ('CI0012345', '', False))
+        # Ancienne lecture, sans le bloc : rien de vu, rien de cassé.
+        old = reader.normalize_result({'document_kind': 'other'})
+        self.assertFalse(old['id_document']['present'])
 
     def test_noms(self):
         self.assertGreaterEqual(reader.name_similarity(
@@ -342,6 +377,20 @@ class TestDischargeCheck(ChequeDeliveryCommon):
         self.assertEqual(delivery.discharge_ai_state, 'alert',
                          "Le contrôle différé signale une décharge non conforme.")
         self.assertEqual(delivery.discharge_check_id.channel, 'deferred')
+
+    def test_controle_differe_sans_piece_sur_la_decharge(self):
+        delivery = self._delivery()
+        error = reader.DischargeReadError("API injoignable", retryable=True)
+        with patch(READ, side_effect=error):
+            check = self.env['secretariat.cheque.discharge.check'].with_user(
+                self.sec_sp)._create_and_run(
+                    delivery.with_user(self.sec_sp), [('d.jpg', JPEG, 'image/jpeg')])
+        self._confirm_with(check, delivery)
+        with patch(READ, return_value=(self._expected(delivery, id_number=None), META)):
+            self.env['secretariat.cheque.delivery']._cron_verify_pending_discharges()
+        self.assertEqual(delivery.discharge_ai_state, 'review',
+                         "Chèque conforme mais pièce absente : à vérifier.")
+        self.assertIn("pièce d'identité", delivery.discharge_check_id.reasons)
 
     def test_suggestion_des_autres_cheques_du_beneficiaire(self):
         first, second = self._delivery(), self._delivery(amount=300000.0)

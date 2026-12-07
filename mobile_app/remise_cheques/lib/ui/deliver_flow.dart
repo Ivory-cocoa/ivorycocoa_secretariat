@@ -434,8 +434,8 @@ class _DeliverFlowState extends State<DeliverFlow> {
                   textInputAction: TextInputAction.next,
                   decoration: const InputDecoration(
                     labelText: 'N° de pièce d’identité *',
-                    helperText:
-                        'Tapez-le sur la pièce qu’il présente : il est comparé à la photocopie',
+                    helperText: 'Recopié de sa pièce, comparé à la photocopie',
+                    helperMaxLines: 2,
                     prefixIcon: Icon(Icons.badge_outlined),
                   ),
                   validator: (v) =>

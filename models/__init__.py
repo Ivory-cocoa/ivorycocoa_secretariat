@@ -16,3 +16,4 @@ from . import report_cheque_discharge
 from . import discharge_reader
 from . import secretariat_discharge_check
 from . import secretariat_mobile_auth
+from . import secretariat_cheque_desk

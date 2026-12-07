@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.2.1',
+    'version': '17.0.4.3.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -85,6 +85,11 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
   décharge signée (scan ou photo) — un seul document pour plusieurs chèques
   d'un même bénéficiaire. La décharge est aussi jointe à la demande de
   paiement, pour la comptabilité.
+* **Guichet de remise** (Chèques › Guichet de remise) : l'écran guidé de la
+  secrétaire, en cinq étapes — trouver le chèque (douchette acceptée),
+  dire qui le reçoit, joindre la décharge (glisser-déposer, Ctrl+V), la
+  faire contrôler par l'IA avec la comparaison « attendu / lu », confirmer.
+  Mêmes règles que l'application mobile ; récapitulatif toujours visible.
 * **Tableau de bord** de la remise, recherche des chèques et des décharges
   (aperçu en un clic), analyse des délais.
 * **Relances** : délais d'alerte et critique par destination ; chaque matin,
@@ -175,6 +180,14 @@ Profils et fonctionnalités
             'ivorycocoa_secretariat/static/src/css/secretariat_cheque_dashboard.css',
             'ivorycocoa_secretariat/static/src/js/secretariat_cheque_dashboard.js',
             'ivorycocoa_secretariat/static/src/xml/secretariat_cheque_dashboard.xml',
+            'ivorycocoa_secretariat/static/src/css/secretariat_cheque_desk.css',
+            'ivorycocoa_secretariat/static/src/js/secretariat_cheque_desk.js',
+            'ivorycocoa_secretariat/static/src/xml/secretariat_cheque_desk.xml',
+        ],
+        # Mode sombre (chargé seulement quand l'utilisateur l'a choisi) :
+        # le guichet redéfinit ses propres couleurs.
+        'web.assets_web_dark': [
+            'ivorycocoa_secretariat/static/src/css/secretariat_cheque_desk_dark.css',
         ],
     },
     'post_init_hook': 'post_init_hook',

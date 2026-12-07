@@ -1,0 +1,1096 @@
+/** @odoo-module **/
+
+/**
+ * Guichet de remise des chèques — l'écran guidé de la secrétaire dans Odoo.
+ *
+ * Cinq étapes : 1. le chèque · 2. qui le reçoit · 3. la décharge signée ·
+ * 4. le contrôle par l'IA · 5. la confirmation. Un récapitulatif reste
+ * visible à droite. Toutes les règles (droits, contrôle, justification,
+ * décision selon la destination) sont celles du serveur
+ * (`secretariat.cheque.desk`) : l'écran ne fait que guider.
+ */
+
+import { Component, onMounted, onWillStart, onWillUnmount, useRef, useState } from "@odoo/owl";
+import { Dialog } from "@web/core/dialog/dialog";
+import { registry } from "@web/core/registry";
+import { useService } from "@web/core/utils/hooks";
+
+const DESK = "secretariat.cheque.desk";
+const DELIVERY = "secretariat.cheque.delivery";
+
+/** Côté le plus long d'une photo envoyée : au-delà, elle est réduite ici
+ *  (le serveur la réduit de toute façon à 2 000 px). */
+const IMAGE_MAX_SIDE = 2600;
+/** En dessous, les chiffres d'une page A4 deviennent difficiles à lire. */
+const IMAGE_MIN_SIDE = 1000;
+const ACCEPT = "application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif";
+
+const ID_TYPES = ["CNI", "Passeport", "Carte consulaire", "Permis", "Carte professionnelle", "Autre"];
+
+export const STEPS = [
+    { n: 1, key: "cheque", label: "Le chèque", icon: "fa-search" },
+    { n: 2, key: "recipient", label: "Qui le reçoit", icon: "fa-user" },
+    { n: 3, key: "discharge", label: "La décharge", icon: "fa-file-text-o" },
+    { n: 4, key: "control", label: "Contrôle", icon: "fa-shield" },
+    { n: 5, key: "confirm", label: "Confirmation", icon: "fa-check" },
+];
+
+export const CHECKLIST = [
+    { key: "copy", title: "Photocopie du chèque, en entier",
+      text: "Numéro, montant, bénéficiaire et la ligne du bas lisibles. Le chèque original part avec le bénéficiaire." },
+    { key: "mention", title: "« Reçu le … », nom et pièce, écrits à la main",
+      text: "Sous la photocopie, au stylo : la date, ses nom et prénoms, le numéro de sa pièce, son téléphone." },
+    { key: "signature", title: "Signature du bénéficiaire, au stylo bleu",
+      text: "La signature déjà imprimée sur le chèque est celle d'ICP (le tireur) : elle ne compte pas." },
+    { key: "clear", title: "Rien ne couvre le numéro ni le montant",
+      text: "Écrire à côté ou en dessous du chèque, pas sur les chiffres." },
+];
+
+const SIGNATURE = {
+    handwritten: { tone: "ok", text: "Ajoutée à la main" },
+    unclear: { tone: "warn", text: "Douteuse : vérifiez la décharge de vos yeux" },
+    copied: { tone: "bad", text: "Photocopiée : pas signée lors de la remise" },
+    none: { tone: "bad", text: "Aucune signature du bénéficiaire" },
+};
+
+function emptyRecipient(today) {
+    return { mode: "self", name: "", idType: "CNI", idNumber: "", phone: "", date: today || "" };
+}
+
+function freshFlow(today) {
+    return {
+        step: 1,
+        delivery: null,
+        siblings: [],
+        chosenIds: [],
+        canAct: true,
+        rules: { ai_active: false, discharge_required: true, total_display: "", count: 0, min_date: false },
+        recipient: emptyRecipient(today),
+        checklist: { copy: false, mention: false, signature: false, clear: false },
+        files: [],
+        check: null,
+        checking: false,
+        elapsed: 0,
+        reason: "",
+        note: "",
+        acknowledged: false,
+        done: null,
+        submitted: { recipient: false },
+    };
+}
+
+function readAsBase64(blob) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+    });
+}
+
+function loadImage(blob) {
+    return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => resolve({ img, url });
+        img.onerror = () => {
+            URL.revokeObjectURL(url);
+            reject(new Error("image illisible"));
+        };
+        img.src = url;
+    });
+}
+
+function canvasToBlob(canvas, quality) {
+    return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+}
+
+function humanSize(bytes) {
+    if (bytes >= 1024 * 1024) {
+        return `${(bytes / 1024 / 1024).toFixed(1).replace(".", ",")} Mo`;
+    }
+    return `${Math.max(1, Math.round(bytes / 1024))} Ko`;
+}
+
+export function errorMessage(error) {
+    return (error && error.data && error.data.message) || (error && error.message) || String(error || "");
+}
+
+export class SecretariatChequeDesk extends Component {
+    static template = "ivorycocoa_secretariat.ChequeDesk";
+    static props = ["*"];
+
+    setup() {
+        this.orm = useService("orm");
+        this.action = useService("action");
+        this.notification = useService("notification");
+        this.dialog = useService("dialog");
+        this.STEPS = STEPS;
+        this.CHECKLIST = CHECKLIST;
+        this.ID_TYPES = ID_TYPES;
+        this.ACCEPT = ACCEPT;
+        this.searchRef = useRef("search");
+        this.fileRef = useRef("fileInput");
+        this.reasonRef = useRef("reason");
+        this.nameRef = useRef("recipientName");
+        this.state = useState({
+            loading: true,
+            overview: null,
+            destinationId: false,
+            query: "",
+            filter: "all",
+            results: { items: [], total: 0 },
+            searching: false,
+            selected: [],
+            dragging: false,
+            preview: null,
+            busy: false,
+            flow: freshFlow(""),
+        });
+        this._searchTimer = null;
+        this._tick = null;
+        this._searchSeq = 0;
+        this._onPaste = (ev) => this.onPaste(ev);
+        this._onKey = (ev) => this.onKeydown(ev);
+
+        onWillStart(async () => {
+            await this.loadOverview();
+            await this.search();
+            const params = (this.props.action && this.props.action.params) || {};
+            const preset = params.delivery_id || (this.props.action && this.props.action.context
+                && this.props.action.context.default_delivery_id);
+            if (preset) {
+                await this.chooseDelivery(preset, params.delivery_ids || []);
+            }
+        });
+        onMounted(() => {
+            document.addEventListener("paste", this._onPaste);
+            document.addEventListener("keydown", this._onKey);
+            this.focusSearch();
+        });
+        onWillUnmount(() => {
+            document.removeEventListener("paste", this._onPaste);
+            document.removeEventListener("keydown", this._onKey);
+            clearTimeout(this._searchTimer);
+            clearInterval(this._tick);
+            this.releaseFiles(this.state.flow.files);
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Outils
+    // ------------------------------------------------------------------
+    get flow() {
+        return this.state.flow;
+    }
+
+    get today() {
+        return (this.state.overview && this.state.overview.today) || "";
+    }
+
+    get limits() {
+        return (this.state.overview && this.state.overview.limits)
+            || { max_files: 4, max_file_mb: 12, reason_min: 10 };
+    }
+
+    async call(method, args, { quiet = false } = {}) {
+        // L'erreur est montrée ici, puis relancée pour arrêter l'étape en cours.
+        try {
+            return await this.orm.call(DESK, method, args);
+        } catch (error) {
+            if (!quiet) {
+                this.notification.add(errorMessage(error) || "Erreur du serveur.",
+                    { type: "danger", sticky: true, title: "Guichet de remise" });
+            }
+            throw error;
+        }
+    }
+
+    focusSearch() {
+        if (this.flow.step === 1 && this.searchRef.el) {
+            this.searchRef.el.focus();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // En-tête, recherche
+    // ------------------------------------------------------------------
+    async loadOverview() {
+        try {
+            this.state.overview = await this.call("desk_overview", []);
+            if (!this.flow.recipient.date) {
+                this.flow.recipient.date = this.state.overview.today;
+            }
+            if (this.state.overview.destinations.length === 1) {
+                this.state.destinationId = this.state.overview.destinations[0].id;
+            }
+        } finally {
+            this.state.loading = false;
+        }
+    }
+
+    get destinations() {
+        return (this.state.overview && this.state.overview.destinations) || [];
+    }
+
+    get counters() {
+        const scope = this.state.destinationId
+            ? this.destinations.filter((d) => d.id === this.state.destinationId)
+            : this.destinations;
+        const sum = (key) => scope.reduce((total, d) => total + (d[key] || 0), 0);
+        return {
+            to_deliver: sum("to_deliver"),
+            overdue: sum("overdue"),
+            critical: sum("critical"),
+            not_received: sum("not_received"),
+            delivered_today: (this.state.overview && this.state.overview.delivered_today) || 0,
+        };
+    }
+
+    get filters() {
+        const c = this.counters;
+        return [
+            { key: "all", label: "À remettre", count: c.to_deliver },
+            { key: "overdue", label: "En retard", count: c.overdue, tone: "warn" },
+            { key: "critical", label: "Critiques", count: c.critical, tone: "bad" },
+            { key: "not_received", label: "Pas encore reçus", count: c.not_received },
+            { key: "today", label: "Remis aujourd'hui", count: c.delivered_today, tone: "ok" },
+        ];
+    }
+
+    async search() {
+        const seq = ++this._searchSeq;
+        this.state.searching = true;
+        try {
+            const result = await this.call("desk_search", [
+                this.state.destinationId || false, this.state.query, this.state.filter]);
+            if (seq === this._searchSeq) {
+                this.state.results = result;
+                const visible = new Set(result.items.map((i) => i.id));
+                this.state.selected = this.state.selected.filter((id) => visible.has(id));
+            }
+        } finally {
+            if (seq === this._searchSeq) {
+                this.state.searching = false;
+            }
+        }
+    }
+
+    onQueryInput(ev) {
+        this.state.query = ev.target.value;
+        clearTimeout(this._searchTimer);
+        this._searchTimer = setTimeout(() => this.search(), 250);
+    }
+
+    async onQueryKeydown(ev) {
+        if (ev.key === "Enter") {
+            ev.preventDefault();
+            clearTimeout(this._searchTimer);
+            await this.search();
+            const items = this.state.results.items;
+            // Douchette ou numéro complet : un seul chèque → on l'ouvre.
+            if (items.length === 1 && this.state.filter !== "today") {
+                await this.chooseDelivery(items[0].id);
+            }
+        } else if (ev.key === "Escape") {
+            this.clearQuery();
+        }
+    }
+
+    clearQuery() {
+        this.state.query = "";
+        this.search();
+        this.focusSearch();
+    }
+
+    setFilter(key) {
+        this.state.filter = key;
+        this.state.selected = [];
+        this.search();
+    }
+
+    async onDestinationChange(ev) {
+        this.state.destinationId = parseInt(ev.target.value) || false;
+        await this.search();
+    }
+
+    async refresh() {
+        await this.loadOverview();
+        await this.search();
+    }
+
+    toggleSelected(id) {
+        const index = this.state.selected.indexOf(id);
+        if (index >= 0) {
+            this.state.selected.splice(index, 1);
+        } else {
+            this.state.selected.push(id);
+        }
+    }
+
+    get selectableIds() {
+        return this.state.results.items.filter((i) => i.state === "to_deliver" && !i.received).map((i) => i.id);
+    }
+
+    toggleAll() {
+        const ids = this.selectableIds;
+        this.state.selected = this.state.selected.length === ids.length ? [] : ids;
+    }
+
+    async acknowledge(ids) {
+        if (!ids.length) {
+            return;
+        }
+        this.state.busy = true;
+        try {
+            const result = await this.call("desk_acknowledge", [ids]);
+            this.notification.add(
+                result.count > 1 ? `${result.count} chèques reçus au secrétariat.`
+                    : result.count ? "Chèque reçu au secrétariat." : "Déjà reçus.",
+                { type: "success" });
+            this.state.selected = [];
+            await this.loadOverview();
+            await this.search();
+            if (this.flow.delivery && ids.includes(this.flow.delivery.id)) {
+                const fresh = result.items.find((i) => i.id === this.flow.delivery.id);
+                if (fresh) {
+                    this.flow.delivery = fresh;
+                }
+            }
+        } finally {
+            this.state.busy = false;
+        }
+    }
+
+    urgencyClass(item) {
+        return {
+            critical: "sec-desk__row--critical",
+            alert: "sec-desk__row--alert",
+        }[item.alert_level] || "";
+    }
+
+    ageLabel(item) {
+        if (item.state === "delivered") {
+            return item.recipient_name ? `Remis à ${item.recipient_name}` : "Remis";
+        }
+        if (!item.age_days) {
+            return "Émis aujourd'hui";
+        }
+        return item.age_days === 1 ? "Depuis 1 jour" : `Depuis ${item.age_days} jours`;
+    }
+
+    // ------------------------------------------------------------------
+    // Étapes
+    // ------------------------------------------------------------------
+    stepState(n) {
+        const flow = this.flow;
+        if (flow.done) {
+            return "done";
+        }
+        if (n === flow.step) {
+            return "current";
+        }
+        if (n === 4 && !flow.rules.ai_active && flow.step > 3) {
+            return "skipped";
+        }
+        return n < flow.step ? "done" : "todo";
+    }
+
+    stepLabel(step) {
+        if (step.n === 4 && this.flow.delivery && !this.flow.rules.ai_active) {
+            return "Sans contrôle";
+        }
+        return step.label;
+    }
+
+    canReach(n) {
+        const flow = this.flow;
+        if (flow.done || flow.checking) {
+            return false;
+        }
+        if (n === 1) {
+            return true;
+        }
+        if (!flow.delivery || !flow.canAct) {
+            return false;
+        }
+        if (n === 2) {
+            return true;
+        }
+        if (n >= 3 && this.recipientErrors.length) {
+            return false;
+        }
+        if (n === 3) {
+            return true;
+        }
+        if (n === 4) {
+            return flow.rules.ai_active && !!flow.check;
+        }
+        return this.readyForConfirm;
+    }
+
+    goStep(n) {
+        if (n === this.flow.step || !this.canReach(n)) {
+            return;
+        }
+        this.flow.step = n;
+        if (n === 1) {
+            setTimeout(() => this.focusSearch(), 0);
+        }
+    }
+
+    async restart(force = false) {
+        const flow = this.flow;
+        const started = flow.delivery && !flow.done
+            && (flow.files.length || flow.recipient.name || flow.check);
+        if (started && !force) {
+            this.dialog.add(ConfirmRestartDialog, { confirm: () => this.restart(true) });
+            return;
+        }
+        this.releaseFiles(flow.files);
+        clearInterval(this._tick);
+        this.state.flow = freshFlow(this.today);
+        await this.loadOverview();
+        await this.search();
+        setTimeout(() => this.focusSearch(), 0);
+    }
+
+    // Étape 1 → 2 -------------------------------------------------------
+    async chooseDelivery(id, alsoIds = []) {
+        if (this.flow.delivery && this.flow.delivery.id !== id && !this.flow.done
+            && (this.flow.files.length || this.flow.check)) {
+            this.dialog.add(ConfirmRestartDialog, {
+                confirm: async () => {
+                    await this.restart(true);
+                    await this.chooseDelivery(id);
+                },
+            });
+            return;
+        }
+        this.state.busy = true;
+        try {
+            const data = await this.call("desk_delivery", [id]);
+            const flow = freshFlow(this.today);
+            flow.delivery = data.delivery;
+            flow.siblings = data.siblings;
+            flow.canAct = data.can_act;
+            // Chèques du même bénéficiaire demandés ensemble (« Tout remettre »).
+            const siblingIds = new Set(data.siblings.map((s) => s.id));
+            flow.chosenIds = [data.delivery.id,
+                ...alsoIds.filter((i) => i !== data.delivery.id && siblingIds.has(i))];
+            if (data.delivery.state !== "to_deliver") {
+                this.openForm(data.delivery.id);
+                return;
+            }
+            this.releaseFiles(this.flow.files);
+            this.state.flow = flow;
+            await this.loadRules();
+            this.flow.step = 2;
+            setTimeout(() => this.nameRef.el && this.nameRef.el.focus(), 0);
+        } finally {
+            this.state.busy = false;
+        }
+    }
+
+    async loadRules() {
+        const rules = await this.call("desk_rules", [this.flow.chosenIds]);
+        this.flow.rules = rules;
+        if (rules.min_date && this.flow.recipient.date && this.flow.recipient.date < rules.min_date) {
+            this.flow.recipient.date = rules.min_date;
+        }
+    }
+
+    // Étape 2 -------------------------------------------------------------
+    get chosenItems() {
+        const flow = this.flow;
+        const all = [flow.delivery, ...flow.siblings].filter(Boolean);
+        return all.filter((i) => flow.chosenIds.includes(i.id));
+    }
+
+    async toggleSibling(id) {
+        const flow = this.flow;
+        if (flow.check) {
+            // La photo a été confrontée à un autre ensemble de chèques :
+            // la décision est recalculée (ou la photo reprise).
+            return this.toggleAfterCheck(id);
+        }
+        const index = flow.chosenIds.indexOf(id);
+        if (index >= 0) {
+            flow.chosenIds.splice(index, 1);
+        } else {
+            flow.chosenIds.push(id);
+        }
+        await this.loadRules();
+    }
+
+    useBeneficiaryName() {
+        this.flow.recipient.name = (this.flow.delivery && this.flow.delivery.beneficiary) || "";
+    }
+
+    setRecipientMode(mode) {
+        this.flow.recipient.mode = mode;
+        if (mode === "proxy" && this.flow.delivery
+            && this.flow.recipient.name === this.flow.delivery.beneficiary) {
+            this.flow.recipient.name = "";
+        }
+    }
+
+    get recipientErrors() {
+        const r = this.flow.recipient;
+        const errors = [];
+        if ((r.name || "").trim().length < 3) {
+            errors.push({ field: "name", text: "Nom et prénoms de la personne qui reçoit le chèque." });
+        }
+        if (r.mode === "proxy" && !(r.idNumber || "").trim()) {
+            errors.push({ field: "idNumber", text: "Pour un mandataire, la pièce d'identité est exigée." });
+        }
+        if (!r.date) {
+            errors.push({ field: "date", text: "Date de remise." });
+        } else if (this.today && r.date > this.today) {
+            errors.push({ field: "date", text: "La date de remise ne peut pas être dans le futur." });
+        } else if (this.flow.rules.min_date && r.date < this.flow.rules.min_date) {
+            errors.push({ field: "date", text: "La date de remise précède l'émission du chèque." });
+        }
+        return errors;
+    }
+
+    get recipientWarnings() {
+        const r = this.flow.recipient;
+        const warnings = [];
+        if (r.mode === "self" && !(r.idNumber || "").trim()) {
+            warnings.push("Pièce d'identité recommandée : notez son numéro.");
+        }
+        const digits = (r.phone || "").replace(/\D/g, "");
+        if (r.phone && digits.length < 8) {
+            warnings.push("Numéro de téléphone incomplet ?");
+        }
+        return warnings;
+    }
+
+    fieldError(field) {
+        if (!this.flow.submitted.recipient) {
+            return "";
+        }
+        const error = this.recipientErrors.find((e) => e.field === field);
+        return error ? error.text : "";
+    }
+
+    recipientNext() {
+        this.flow.submitted.recipient = true;
+        if (this.recipientErrors.length) {
+            return;
+        }
+        this.flow.step = 3;
+    }
+
+    get idNumberValue() {
+        const r = this.flow.recipient;
+        const number = (r.idNumber || "").trim();
+        return number ? `${r.idType} ${number}` : "";
+    }
+
+    // Étape 3 : la décharge ------------------------------------------------
+    get checklistDone() {
+        return Object.values(this.flow.checklist).filter(Boolean).length;
+    }
+
+    toggleChecklist(key) {
+        this.flow.checklist[key] = !this.flow.checklist[key];
+    }
+
+    pickFiles() {
+        if (this.fileRef.el) {
+            this.fileRef.el.value = "";
+            this.fileRef.el.click();
+        }
+    }
+
+    onFileInput(ev) {
+        this.addFiles([...(ev.target.files || [])]);
+    }
+
+    onDragOver(ev) {
+        ev.preventDefault();
+        this.state.dragging = true;
+    }
+
+    onDragLeave() {
+        this.state.dragging = false;
+    }
+
+    onDrop(ev) {
+        ev.preventDefault();
+        this.state.dragging = false;
+        this.addFiles([...((ev.dataTransfer && ev.dataTransfer.files) || [])]);
+    }
+
+    onPaste(ev) {
+        if (this.flow.step !== 3 || this.flow.done) {
+            return;
+        }
+        const files = [...((ev.clipboardData && ev.clipboardData.files) || [])];
+        if (files.length) {
+            ev.preventDefault();
+            this.addFiles(files);
+        }
+    }
+
+    onKeydown(ev) {
+        if (ev.key === "Escape" && this.state.preview) {
+            this.state.preview = null;
+        }
+    }
+
+    async addFiles(list) {
+        const flow = this.flow;
+        const room = this.limits.max_files - flow.files.length;
+        if (!list.length) {
+            return;
+        }
+        if (room <= 0) {
+            this.notification.add(`${this.limits.max_files} fichiers au plus par décharge.`, { type: "warning" });
+            return;
+        }
+        if (list.length > room) {
+            this.notification.add(`Seuls les ${room} premiers fichiers sont gardés.`, { type: "warning" });
+        }
+        this.state.busy = true;
+        try {
+            for (const file of list.slice(0, room)) {
+                try {
+                    const prepared = await this.prepareFile(file);
+                    if (prepared) {
+                        flow.files.push(prepared);
+                    }
+                } catch (error) {
+                    this.notification.add(`« ${file.name} » : ${errorMessage(error)}`, { type: "danger" });
+                }
+            }
+        } finally {
+            this.state.busy = false;
+        }
+        this.invalidateCheck();
+    }
+
+    /** Prépare un fichier : PDF tel quel ; photo vérifiée, réduite si elle
+     *  est très grande, convertie en JPEG si le format n'est pas courant. */
+    async prepareFile(file) {
+        const maxBytes = this.limits.max_file_mb * 1024 * 1024;
+        const type = (file.type || "").toLowerCase();
+        const name = file.name || "decharge";
+        const isPdf = type === "application/pdf" || /\.pdf$/i.test(name);
+        const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        if (isPdf) {
+            if (file.size > maxBytes) {
+                throw new Error(`PDF trop lourd (${humanSize(file.size)}, ${this.limits.max_file_mb} Mo au plus). Scannez en 200 ou 300 ppp.`);
+            }
+            return {
+                key, name, mimetype: "application/pdf", isPdf: true, size: file.size,
+                data: await readAsBase64(file), url: URL.createObjectURL(file), warning: "",
+            };
+        }
+        if (!type.startsWith("image/") && !/\.(jpe?g|png|webp|heic|heif)$/i.test(name)) {
+            throw new Error("ni une photo ni un PDF.");
+        }
+        let loaded;
+        try {
+            loaded = await loadImage(file);
+        } catch {
+            throw new Error("ce navigateur ne sait pas lire cette image (HEIC ?). Enregistrez-la en JPEG ou en PDF.");
+        }
+        const { img, url } = loaded;
+        const width = img.naturalWidth;
+        const height = img.naturalHeight;
+        const longest = Math.max(width, height);
+        const common = ["image/jpeg", "image/png", "image/webp"].includes(type);
+        let blob = file;
+        let mimetype = type;
+        let finalName = name;
+        if (!common || longest > IMAGE_MAX_SIDE || file.size > 4 * 1024 * 1024) {
+            const scale = Math.min(1, IMAGE_MAX_SIDE / longest);
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.round(width * scale);
+            canvas.height = Math.round(height * scale);
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            blob = await canvasToBlob(canvas, 0.9);
+            if (!blob) {
+                URL.revokeObjectURL(url);
+                throw new Error("conversion impossible.");
+            }
+            mimetype = "image/jpeg";
+            finalName = name.replace(/\.[^.]+$/, "") + ".jpg";
+        }
+        if (blob.size > maxBytes) {
+            URL.revokeObjectURL(url);
+            throw new Error(`photo trop lourde (${humanSize(blob.size)}).`);
+        }
+        const preview = blob === file ? url : URL.createObjectURL(blob);
+        if (preview !== url) {
+            URL.revokeObjectURL(url);
+        }
+        return {
+            key, name: finalName, mimetype, isPdf: false, size: blob.size,
+            data: await readAsBase64(blob), url: preview, width, height,
+            warning: longest < IMAGE_MIN_SIDE
+                ? `Image petite (${width} × ${height} px) : les chiffres risquent d'être illisibles. Scannez en 200 ppp au moins.`
+                : "",
+        };
+    }
+
+    removeFile(key) {
+        const flow = this.flow;
+        const index = flow.files.findIndex((f) => f.key === key);
+        if (index >= 0) {
+            this.releaseFiles(flow.files.splice(index, 1));
+            this.invalidateCheck();
+        }
+    }
+
+    releaseFiles(files) {
+        for (const file of files || []) {
+            if (file.url) {
+                URL.revokeObjectURL(file.url);
+            }
+        }
+    }
+
+    invalidateCheck() {
+        if (this.flow.check) {
+            this.flow.check = null;
+            this.flow.reason = "";
+        }
+    }
+
+    openPreview(file) {
+        if (file.isPdf) {
+            window.open(file.url, "_blank");
+            return;
+        }
+        this.state.preview = { url: file.url, name: file.name, zoom: false };
+    }
+
+    async printOdooForm() {
+        const action = await this.orm.call(DELIVERY, "action_print_discharge_form", [this.flow.chosenIds]);
+        await this.action.doAction(action);
+    }
+
+    get dischargeHint() {
+        const flow = this.flow;
+        if (flow.files.length) {
+            return "";
+        }
+        return flow.rules.discharge_required
+            ? "La décharge signée est obligatoire pour cette destination."
+            : "Décharge facultative pour cette destination, mais vivement conseillée.";
+    }
+
+    get canLeaveDischarge() {
+        const flow = this.flow;
+        return flow.files.length > 0 || !flow.rules.discharge_required;
+    }
+
+    async dischargeNext() {
+        const flow = this.flow;
+        if (!this.canLeaveDischarge) {
+            this.notification.add("Joignez le scan ou la photo de la décharge signée.", { type: "warning" });
+            return;
+        }
+        if (flow.files.length && flow.rules.ai_active) {
+            flow.step = 4;
+            if (!flow.check) {
+                await this.runCheck();
+            }
+            return;
+        }
+        flow.step = 5;
+    }
+
+    // Étape 4 : le contrôle --------------------------------------------------
+    async runCheck() {
+        const flow = this.flow;
+        flow.checking = true;
+        flow.elapsed = 0;
+        flow.check = null;
+        clearInterval(this._tick);
+        const started = Date.now();
+        this._tick = setInterval(() => {
+            flow.elapsed = Math.round((Date.now() - started) / 1000);
+        }, 1000);
+        try {
+            flow.check = await this.call("desk_check", [
+                flow.chosenIds,
+                flow.files.map((f) => ({ name: f.name, mimetype: f.mimetype, data: f.data })),
+            ]);
+            if (flow.check.decision === "reason") {
+                setTimeout(() => this.reasonRef.el && this.reasonRef.el.focus(), 0);
+            }
+        } catch {
+            flow.step = 3;
+        } finally {
+            clearInterval(this._tick);
+            flow.checking = false;
+        }
+    }
+
+    async toggleAfterCheck(id) {
+        const flow = this.flow;
+        const index = flow.chosenIds.indexOf(id);
+        const next = index >= 0 ? flow.chosenIds.filter((i) => i !== id) : [...flow.chosenIds, id];
+        if (!next.length) {
+            return;
+        }
+        const known = new Set((flow.check.rows || []).map((r) => r.delivery_id));
+        if (!next.every((i) => known.has(i))) {
+            // Chèque que la photo n'a pas été lue pour : nouveau contrôle.
+            flow.chosenIds = next;
+            await this.loadRules();
+            if (flow.step >= 4) {
+                await this.runCheck();
+            } else {
+                this.invalidateCheck();
+            }
+            return;
+        }
+        flow.chosenIds = next;
+        await this.loadRules();
+        flow.check = await this.call("desk_check_decision", [flow.check.id, flow.chosenIds]);
+    }
+
+    async addSuggested(id) {
+        const flow = this.flow;
+        const item = flow.check.suggested.find((s) => s.id === id);
+        if (item && !flow.siblings.some((s) => s.id === id) && flow.delivery.id !== id) {
+            flow.siblings.push(item);
+        }
+        await this.toggleAfterCheck(id);
+    }
+
+    get decision() {
+        const flow = this.flow;
+        if (!flow.rules.ai_active) {
+            return "skip";
+        }
+        return flow.check ? flow.check.decision : null;
+    }
+
+    get banner() {
+        const check = this.flow.check;
+        if (!check) {
+            return null;
+        }
+        const message = check.message || "";
+        switch (check.decision) {
+            case "confirm":
+                return check.decision_verdict === "unavailable"
+                    ? { tone: "info", icon: "fa-cloud", title: "Contrôle momentanément indisponible", short: "Contrôle différé",
+                        text: "Vous pouvez confirmer : la décharge sera contrôlée automatiquement plus tard." }
+                    : { tone: "ok", icon: "fa-check-circle", title: "Décharge reconnue", short: "Décharge reconnue",
+                        text: "C'est la photocopie de ce chèque, signée par le bénéficiaire." };
+            case "reason":
+                return { tone: "warn", icon: "fa-exclamation-triangle",
+                    title: "Le contrôle n'a pas confirmé la décharge", short: "Justification exigée", text: message };
+            case "retake":
+                return { tone: "warn", icon: "fa-camera", title: "Décharge à reprendre", short: "Décharge à reprendre", text: message };
+            case "blocked":
+                return { tone: "bad", icon: "fa-ban", title: "Décharge refusée", short: "Décharge refusée", text: message };
+            default:
+                return { tone: "neutral", icon: "fa-info-circle", title: "Décharge jointe sans contrôle", short: "Sans contrôle",
+                    text: "Le contrôle par l'IA n'est pas actif pour cette destination." };
+        }
+    }
+
+    get chosenRows() {
+        const check = this.flow.check;
+        return check ? check.rows.filter((r) => r.chosen) : [];
+    }
+
+    criterionIcon(result) {
+        return {
+            match: "fa-check-circle sec-desk__ok",
+            near: "fa-question-circle sec-desk__warn",
+            mismatch: "fa-times-circle sec-desk__bad",
+            unread: "fa-eye-slash sec-desk__muted",
+        }[result] || "fa-eye-slash sec-desk__muted";
+    }
+
+    get signature() {
+        const check = this.flow.check;
+        const state = (check && check.signature_state) || "none";
+        const info = SIGNATURE[state] || SIGNATURE.none;
+        const icon = { ok: "fa-check-circle sec-desk__ok", warn: "fa-question-circle sec-desk__warn",
+            bad: "fa-times-circle sec-desk__bad" }[info.tone];
+        return { ...info, icon, mention: (check && check.receipt_mention_read) || "" };
+    }
+
+    get nameHint() {
+        const check = this.flow.check;
+        const typed = (this.flow.recipient.name || "").trim();
+        const read = ((check && check.recipient_name_read) || "").trim();
+        if (!read || !typed) {
+            return "";
+        }
+        const norm = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase()
+            .replace(/[^A-Z ]/g, " ").split(/\s+/).filter((w) => w.length > 1);
+        const a = new Set(norm(typed));
+        const common = norm(read).filter((w) => a.has(w));
+        return common.length ? "" : `Nom écrit sur la décharge : « ${read} ». Vérifiez qu'il s'agit bien de la personne présente.`;
+    }
+
+    get reasonLength() {
+        return (this.flow.reason || "").trim().length;
+    }
+
+    get readyForConfirm() {
+        const flow = this.flow;
+        if (!flow.delivery || this.recipientErrors.length || !this.canLeaveDischarge) {
+            return false;
+        }
+        if (!flow.rules.ai_active || !flow.files.length) {
+            return true;
+        }
+        const decision = this.decision;
+        if (decision === "confirm" || decision === "skip") {
+            return true;
+        }
+        return decision === "reason" && this.reasonLength >= this.limits.reason_min;
+    }
+
+    retake() {
+        this.releaseFiles(this.flow.files);
+        this.flow.files = [];
+        this.invalidateCheck();
+        this.flow.step = 3;
+    }
+
+    controlNext() {
+        if (this.readyForConfirm) {
+            this.flow.step = 5;
+        } else if (this.decision === "reason") {
+            this.notification.add(
+                `Expliquez en une phrase (${this.limits.reason_min} caractères au moins) pourquoi vous confirmez.`,
+                { type: "warning" });
+            this.reasonRef.el && this.reasonRef.el.focus();
+        }
+    }
+
+    // Étape 5 : confirmation --------------------------------------------------
+    get summaryControl() {
+        const flow = this.flow;
+        if (!flow.files.length) {
+            return { tone: "warn", text: "Remise sans décharge" };
+        }
+        if (!flow.rules.ai_active) {
+            return { tone: "neutral", text: "Décharge jointe, sans contrôle par l'IA" };
+        }
+        const banner = this.banner;
+        return banner ? { tone: banner.tone, text: banner.title } : { tone: "neutral", text: "—" };
+    }
+
+    async confirm() {
+        const flow = this.flow;
+        if (!this.readyForConfirm || !flow.acknowledged || this.state.busy) {
+            return;
+        }
+        const r = flow.recipient;
+        const values = {
+            delivery_ids: flow.chosenIds,
+            delivered_date: r.date,
+            recipient_name: r.name.trim(),
+            recipient_id_number: this.idNumberValue,
+            recipient_phone: (r.phone || "").trim(),
+            note: (flow.note || "").trim(),
+        };
+        if (flow.check && flow.rules.ai_active) {
+            values.check_id = flow.check.id;
+            values.reason = flow.check.decision === "reason" ? flow.reason.trim() : "";
+        } else {
+            values.files = flow.files.map((f) => ({ name: f.name, mimetype: f.mimetype, data: f.data }));
+        }
+        this.state.busy = true;
+        try {
+            flow.done = await this.call("desk_confirm", [values]);
+            this.releaseFiles(flow.files);
+            flow.files = flow.files.map((f) => ({ ...f, url: "", data: "" }));
+            await this.loadOverview();
+        } finally {
+            this.state.busy = false;
+        }
+    }
+
+    get doneTone() {
+        const state = this.flow.done && this.flow.done.state;
+        return state === "review" ? "warn" : state === "pending" ? "info" : "ok";
+    }
+
+    // ------------------------------------------------------------------
+    // Petites actions du gabarit
+    // ------------------------------------------------------------------
+    stop() {}
+
+    clearSelection() {
+        this.state.selected = [];
+    }
+
+    acknowledgeSelected() {
+        return this.acknowledge([...this.state.selected]);
+    }
+
+    closePreview() {
+        this.state.preview = null;
+    }
+
+    toggleZoom() {
+        if (this.state.preview) {
+            this.state.preview.zoom = !this.state.preview.zoom;
+        }
+    }
+
+    onDropKeydown(ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            this.pickFiles();
+        }
+    }
+
+    get dateDisplay() {
+        const value = this.flow.recipient.date;
+        if (!value) {
+            return "—";
+        }
+        const [y, m, d] = value.split("-");
+        return `${d}/${m}/${y}`;
+    }
+
+    // ------------------------------------------------------------------
+    // Navigation vers Odoo
+    // ------------------------------------------------------------------
+    openForm(id) {
+        this.action.doAction({
+            type: "ir.actions.act_window",
+            res_model: DELIVERY,
+            res_id: id,
+            views: [[false, "form"]],
+            target: "current",
+        });
+    }
+
+    openDashboard() {
+        this.action.doAction("ivorycocoa_secretariat.action_secretariat_cheque_dashboard");
+    }
+}
+
+class ConfirmRestartDialog extends Component {
+    static template = "ivorycocoa_secretariat.ChequeDeskRestartDialog";
+    static components = { Dialog };
+    static props = ["confirm", "close"];
+
+    async onConfirm() {
+        await this.props.confirm();
+        this.props.close();
+    }
+}
+
+registry.category("actions").add("secretariat_cheque_desk", SecretariatChequeDesk);

@@ -136,6 +136,9 @@ export class SecretariatChequeDashboard extends Component {
         this.openList("Chèques annulés après leur remise",
             [["cancelled_after_delivery", "=", true]]);
     }
+    openDesk() {
+        this.action.doAction("ivorycocoa_secretariat.action_secretariat_cheque_desk");
+    }
     openSearch() {
         this.action.doAction("ivorycocoa_secretariat.action_secretariat_cheque_delivery",
             { onClose: () => this.loadData() });
@@ -178,7 +181,14 @@ export class SecretariatChequeDashboard extends Component {
 
     confirm(ev, ids) {
         ev.stopPropagation();
-        this._run("action_open_confirm_wizard", ids);
+        // Le guichet guide la remise ; il propose lui-même les autres chèques
+        // du bénéficiaire, à cocher.
+        this.action.doAction({
+            type: "ir.actions.client",
+            tag: "secretariat_cheque_desk",
+            name: "Guichet de remise",
+            params: { delivery_id: ids[0], delivery_ids: ids },
+        }, { onClose: () => this.loadData() });
     }
     acknowledge(ev, ids) {
         ev.stopPropagation();

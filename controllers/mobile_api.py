@@ -162,51 +162,8 @@ def _ids(value):
 # Sérialisation
 # ---------------------------------------------------------------------------
 def delivery_to_api(delivery):
-    labels = dict(delivery._fields['discharge_ai_state'].selection)
-    alert_labels = dict(delivery._fields['alert_level'].selection)
-    state_labels = dict(delivery._fields['state'].selection)
-    currency = delivery.currency_id
-    return {
-        'id': delivery.id,
-        'name': delivery.name,
-        'check_number': delivery.check_number or '',
-        'beneficiary': delivery.beneficiary or '',
-        'partner_id': delivery.partner_id.id or None,
-        'partner_name': delivery.partner_id.display_name or '',
-        'amount': delivery.amount,
-        'currency': currency.name or '',
-        'currency_symbol': currency.symbol or currency.name or '',
-        'currency_digits': currency.decimal_places,
-        'bank': delivery.bank_id.bank_acronym or delivery.bank_id.name or '',
-        'check_date': _d(delivery.check_date),
-        'emission_date': _d(delivery.emission_date),
-        'memo': delivery.memo or '',
-        'payment_request_ref': delivery.payment_request_ref or '',
-        'destination_id': delivery.destination_id.id,
-        'destination_name': delivery.destination_id.name,
-        'tracking_required': delivery.tracking_required,
-        'ai_mode': delivery.destination_id.discharge_ai_mode,
-        'state': delivery.state,
-        'state_label': state_labels.get(delivery.state, ''),
-        'alert_level': delivery.alert_level,
-        'alert_label': alert_labels.get(delivery.alert_level, ''),
-        'age_days': delivery.age_days,
-        'received_date': _dt(delivery.received_date),
-        'received_by': delivery.received_by_id.name or '',
-        'delivered_date': _d(delivery.delivered_date),
-        'delivered_by': delivery.delivered_by_id.name or '',
-        'recipient_name': delivery.recipient_name or '',
-        'recipient_id_number': delivery.recipient_id_number or '',
-        'recipient_phone': delivery.recipient_phone or '',
-        'has_discharge': delivery.has_discharge,
-        'discharge_ids': delivery.discharge_attachment_ids.ids,
-        'discharge_ai_state': delivery.discharge_ai_state,
-        'discharge_ai_label': labels.get(delivery.discharge_ai_state, ''),
-        'discharge_ai_summary': delivery.sudo().discharge_ai_summary or '',
-        'discharge_ai_reason': delivery.discharge_ai_reason or '',
-        'confirm_channel': delivery.confirm_channel or '',
-        'note': delivery.note or '',
-    }
+    """Un chèque pour l'application (même forme que le guichet d'Odoo)."""
+    return delivery._to_api()
 
 
 class SecretariatMobileApi(http.Controller):

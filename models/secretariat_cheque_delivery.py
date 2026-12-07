@@ -64,6 +64,15 @@ ALERT_LEVELS = [
 DISCHARGE_MIMETYPES = ('application/pdf', 'image/')
 
 
+def _api_dt(value):
+    """Date-heure UTC au format ISO (suffixe Z) pour l'application et le guichet."""
+    return fields.Datetime.to_string(value) + 'Z' if value else None
+
+
+def _api_d(value):
+    return fields.Date.to_string(value) if value else None
+
+
 class SecretariatChequeDelivery(models.Model):
     _name = 'secretariat.cheque.delivery'
     _inherit = ['mail.thread', 'mail.activity.mixin']
@@ -416,6 +425,19 @@ class SecretariatChequeDelivery(models.Model):
         self._check_user_can_act()
         return self.env['secretariat.cheque.delivery.confirm.wizard']._open_for(self)
 
+    def action_open_desk(self):
+        """Ouvre le guichet de remise sur ce chèque."""
+        self.ensure_one()
+        self._check_user_can_act()
+        if self.state != 'to_deliver':
+            raise UserError(_("Ce chèque n'est plus « à remettre »."))
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'secretariat_cheque_desk',
+            'name': _("Guichet de remise"),
+            'params': {'delivery_id': self.id},
+        }
+
     def action_open_reset_wizard(self):
         self.ensure_one()
         return {
@@ -562,6 +584,56 @@ class SecretariatChequeDelivery(models.Model):
             delivery._post_on_payment_request(body, attachments)
             delivery._clear_alert_activities()
         return True
+
+    def _to_api(self):
+        """Le chèque tel que le voient l'application mobile et le guichet."""
+        self.ensure_one()
+        delivery = self
+        labels = dict(delivery._fields['discharge_ai_state'].selection)
+        alert_labels = dict(delivery._fields['alert_level'].selection)
+        state_labels = dict(delivery._fields['state'].selection)
+        currency = delivery.currency_id
+        return {
+            'id': delivery.id,
+            'name': delivery.name,
+            'check_number': delivery.check_number or '',
+            'beneficiary': delivery.beneficiary or '',
+            'partner_id': delivery.partner_id.id or None,
+            'partner_name': delivery.partner_id.display_name or '',
+            'amount': delivery.amount,
+            'currency': currency.name or '',
+            'currency_symbol': currency.symbol or currency.name or '',
+            'currency_digits': currency.decimal_places,
+            'bank': delivery.bank_id.bank_acronym or delivery.bank_id.name or '',
+            'check_date': _api_d(delivery.check_date),
+            'emission_date': _api_d(delivery.emission_date),
+            'memo': delivery.memo or '',
+            'payment_request_ref': delivery.payment_request_ref or '',
+            'destination_id': delivery.destination_id.id,
+            'destination_name': delivery.destination_id.name,
+            'tracking_required': delivery.tracking_required,
+            'ai_mode': delivery.destination_id.discharge_ai_mode,
+            'state': delivery.state,
+            'state_label': state_labels.get(delivery.state, ''),
+            'alert_level': delivery.alert_level,
+            'alert_label': alert_labels.get(delivery.alert_level, ''),
+            'age_days': delivery.age_days,
+            'received_date': _api_dt(delivery.received_date),
+            'received_by': delivery.received_by_id.name or '',
+            'delivered_date': _api_d(delivery.delivered_date),
+            'delivered_by': delivery.delivered_by_id.name or '',
+            'recipient_name': delivery.recipient_name or '',
+            'recipient_id_number': delivery.recipient_id_number or '',
+            'recipient_phone': delivery.recipient_phone or '',
+            'has_discharge': delivery.has_discharge,
+            'discharge_ids': delivery.discharge_attachment_ids.ids,
+            'discharge_ai_state': delivery.discharge_ai_state,
+            'discharge_ai_label': labels.get(delivery.discharge_ai_state, ''),
+            'discharge_ai_summary': delivery.sudo().discharge_ai_summary or '',
+            'discharge_ai_reason': delivery.discharge_ai_reason or '',
+            'confirm_channel': delivery.confirm_channel or '',
+            'note': delivery.note or '',
+        }
 
     def _discharge_file_name(self, original, index, total):
         """« Décharge chèque 1234567 - BENEFICIAIRE - 2026-12-07.pdf » : on

@@ -6,3 +6,4 @@ from . import secretariat_merge_wizard
 from . import secretariat_fuel_invoice_generate_wizard
 from . import secretariat_fuel_invoice_annual_wizard
 from . import secretariat_settings_wizard
+from . import secretariat_cheque_wizards

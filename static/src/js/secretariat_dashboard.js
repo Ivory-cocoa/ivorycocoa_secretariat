@@ -107,6 +107,7 @@ export class SecretariatDashboard extends Component {
             user: { name: "", is_manager: false },
             fuel: JSON.parse(JSON.stringify(EMPTY_STATE)),
             billing: JSON.parse(JSON.stringify(EMPTY_BILLING)),
+            cheques: { pending_count: 0, overdue_count: 0, critical_count: 0 },
         });
 
         onWillStart(async () => {
@@ -155,6 +156,9 @@ export class SecretariatDashboard extends Component {
                 JSON.parse(JSON.stringify(EMPTY_STATE)), result.fuel || {});
             this.state.billing = Object.assign(
                 JSON.parse(JSON.stringify(EMPTY_BILLING)), result.billing || {});
+            this.state.cheques = Object.assign(
+                { pending_count: 0, overdue_count: 0, critical_count: 0 },
+                result.cheques || {});
         } catch (error) {
             this.notification.add(
                 "Le tableau de bord n'a pas pu être chargé.", { type: "danger" });
@@ -714,6 +718,10 @@ export class SecretariatDashboard extends Component {
             views: [[false, "form"]],
             target: "current",
         });
+    }
+
+    openChequeDashboard() {
+        this.action.doAction("ivorycocoa_secretariat.action_secretariat_cheque_dashboard");
     }
 }
 

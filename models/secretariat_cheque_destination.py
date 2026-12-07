@@ -1,0 +1,310 @@
+# -*- coding: utf-8 -*-
+"""Destinations des chèques (secrétariats de San Pedro, d'Abidjan…).
+
+Le comptable choisit, chèque par chèque, le secrétariat qui le remettra à son
+bénéficiaire. Chaque destination porte :
+
+* ses **secrétaires** : elles seules voient les chèques qui lui sont adressés
+  (règle d'enregistrement sur ``secretariat.cheque.delivery``) ;
+* ses **fournisseurs rattachés** : un chèque émis pour l'un d'eux est adressé
+  à cette destination par défaut (modifiable à l'émission) ;
+* le caractère **obligatoire du suivi** : décharge signée exigée à la remise,
+  relances quand le chèque tarde à être remis. Sans suivi obligatoire, les
+  chèques restent visibles et la remise peut être confirmée sans décharge ;
+* ses **délais d'alerte**, comptés depuis l'émission (première impression).
+"""
+
+from markupsafe import Markup
+
+from odoo import _, api, fields, models
+from odoo.tools import format_amount, format_date
+from odoo.exceptions import ValidationError
+
+
+class SecretariatChequeDestination(models.Model):
+    _name = 'secretariat.cheque.destination'
+    _inherit = ['mail.thread']
+    _description = "Destination des chèques"
+    _order = 'sequence, name, id'
+
+    name = fields.Char(
+        string="Destination",
+        required=True,
+        tracking=True,
+        help="Secrétariat qui remet les chèques, ex. « Secrétariat San Pedro ».",
+    )
+    sequence = fields.Integer(default=10)
+    active = fields.Boolean(default=True, tracking=True)
+    company_id = fields.Many2one(
+        'res.company',
+        string="Société",
+        required=True,
+        default=lambda self: self.env.company,
+        index=True,
+    )
+    color = fields.Integer(string="Couleur")
+
+    user_ids = fields.Many2many(
+        'res.users',
+        'secretariat_cheque_destination_user_rel',
+        'destination_id', 'user_id',
+        string="Secrétaires",
+        domain=[('share', '=', False)],
+        help="Personnes qui voient les chèques adressés à cette destination, "
+             "confirment leur remise et reçoivent les relances.",
+    )
+    alert_user_ids = fields.Many2many(
+        'res.users',
+        'secretariat_cheque_destination_alert_user_rel',
+        'destination_id', 'user_id',
+        string="Relances aussi à",
+        domain=[('share', '=', False)],
+        help="Personnes informées en plus des secrétaires quand des chèques "
+             "tardent à être remis (ex. chef comptable). Elles ne voient pas "
+             "les chèques pour autant, sauf si leurs droits le permettent.",
+    )
+    partner_ids = fields.Many2many(
+        'res.partner',
+        'secretariat_cheque_destination_partner_rel',
+        'destination_id', 'partner_id',
+        string="Fournisseurs rattachés",
+        help="Un chèque émis pour l'un de ces fournisseurs (ou l'un de ses "
+             "contacts) est adressé à cette destination par défaut. Le "
+             "comptable peut toujours la changer à l'émission.",
+    )
+    is_default = fields.Boolean(
+        string="Destination par défaut",
+        tracking=True,
+        help="Proposée pour les chèques des fournisseurs rattachés à aucune "
+             "destination. Une seule par société.",
+    )
+    tracking_required = fields.Boolean(
+        string="Suivi de remise obligatoire",
+        default=True,
+        tracking=True,
+        help="Coché : la remise d'un chèque ne peut être confirmée qu'avec la "
+             "décharge signée du bénéficiaire, et les chèques qui tardent à "
+             "être remis sont relancés.\n"
+             "Décoché : les chèques restent visibles, la remise peut être "
+             "confirmée sans décharge et aucune relance n'est envoyée.",
+    )
+    alert_days = fields.Integer(
+        string="Alerte après (jours)",
+        default=3,
+        tracking=True,
+        help="Un chèque non remis passe « en retard » après ce nombre de "
+             "jours depuis son émission.",
+    )
+    critical_days = fields.Integer(
+        string="Critique après (jours)",
+        default=7,
+        tracking=True,
+        help="Un chèque non remis passe « critique » après ce nombre de jours "
+             "depuis son émission : une activité est créée pour chaque "
+             "secrétaire.",
+    )
+    notify_daily = fields.Boolean(
+        string="Récapitulatif quotidien",
+        default=True,
+        help="Chaque matin, un message liste aux secrétaires (et aux personnes "
+             "« Relances aussi à ») les chèques en retard — seulement s'il y en a.",
+    )
+    last_alert_date = fields.Date(
+        string="Dernier récapitulatif",
+        readonly=True,
+        copy=False,
+    )
+    note = fields.Text(string="Consignes")
+
+    delivery_ids = fields.One2many(
+        'secretariat.cheque.delivery', 'destination_id', string="Remises")
+    pending_count = fields.Integer(
+        string="À remettre", compute='_compute_counts')
+    overdue_count = fields.Integer(
+        string="En retard", compute='_compute_counts')
+    partner_count = fields.Integer(
+        string="Fournisseurs", compute='_compute_partner_count')
+
+    _sql_constraints = [
+        ('alert_days_positive', 'CHECK(alert_days >= 0)',
+         "Le délai d'alerte ne peut pas être négatif."),
+        ('critical_days_positive', 'CHECK(critical_days >= 0)',
+         "Le délai critique ne peut pas être négatif."),
+    ]
+
+    # ------------------------------------------------------------------
+    # Calculs
+    # ------------------------------------------------------------------
+    def _compute_counts(self):
+        Delivery = self.env['secretariat.cheque.delivery']
+        pending = dict(Delivery._read_group(
+            [('destination_id', 'in', self.ids), ('state', '=', 'to_deliver')],
+            ['destination_id'], ['__count']))
+        overdue = dict(Delivery._read_group(
+            [('destination_id', 'in', self.ids), ('state', '=', 'to_deliver'),
+             ('alert_level', 'in', ('alert', 'critical'))],
+            ['destination_id'], ['__count']))
+        for record in self:
+            record.pending_count = pending.get(record, 0)
+            record.overdue_count = overdue.get(record, 0)
+
+    @api.depends('partner_ids')
+    def _compute_partner_count(self):
+        for record in self:
+            record.partner_count = len(record.partner_ids)
+
+    # ------------------------------------------------------------------
+    # Contraintes
+    # ------------------------------------------------------------------
+    @api.constrains('alert_days', 'critical_days')
+    def _check_delays(self):
+        for record in self:
+            if record.critical_days < record.alert_days:
+                raise ValidationError(_(
+                    "« %(name)s » : le délai critique (%(critical)d j) doit être "
+                    "supérieur ou égal au délai d'alerte (%(alert)d j).",
+                    name=record.name, critical=record.critical_days,
+                    alert=record.alert_days))
+
+    @api.constrains('is_default', 'company_id', 'active')
+    def _check_single_default(self):
+        for record in self.filtered(lambda r: r.is_default and r.active):
+            other = self.search([
+                ('id', '!=', record.id),
+                ('company_id', '=', record.company_id.id),
+                ('is_default', '=', True),
+            ], limit=1)
+            if other:
+                raise ValidationError(_(
+                    "« %(other)s » est déjà la destination par défaut de "
+                    "%(company)s. Décochez-la d'abord.",
+                    other=other.name, company=record.company_id.name))
+
+    @api.constrains('partner_ids', 'company_id', 'active')
+    def _check_partner_single_destination(self):
+        """Un fournisseur n'a qu'une destination par défaut par société :
+        sinon, le choix proposé au comptable dépendrait du hasard."""
+        for record in self.filtered('active'):
+            if not record.partner_ids:
+                continue
+            others = self.search([
+                ('id', '!=', record.id),
+                ('company_id', '=', record.company_id.id),
+                ('partner_ids', 'in', record.partner_ids.ids),
+            ])
+            for other in others:
+                shared = record.partner_ids & other.partner_ids
+                raise ValidationError(_(
+                    "%(partners)s : déjà rattaché(s) à la destination "
+                    "« %(other)s ». Un fournisseur ne peut avoir qu'une "
+                    "destination par défaut.",
+                    partners=", ".join(shared[:5].mapped('display_name')),
+                    other=other.name))
+
+    # ------------------------------------------------------------------
+    # Destination proposée pour un fournisseur
+    # ------------------------------------------------------------------
+    @api.model
+    def _for_partner(self, partner, company=None):
+        """Destination proposée pour un chèque émis à ``partner``.
+
+        Ordre : le contact lui-même, puis son entreprise (un chèque est
+        souvent émis à un contact de la société rattachée), puis la
+        destination par défaut de la société. Vide si rien ne s'applique.
+        """
+        company = company or self.env.company
+        Destination = self.sudo()
+        base = [('company_id', '=', company.id)]
+        if partner:
+            for candidate in (partner, partner.commercial_partner_id):
+                if not candidate:
+                    continue
+                found = Destination.search(
+                    base + [('partner_ids', 'in', candidate.ids)], limit=1)
+                if found:
+                    return self.browse(found.id)
+        default = Destination.search(base + [('is_default', '=', True)], limit=1)
+        return self.browse(default.id)
+
+    # ------------------------------------------------------------------
+    # Actions
+    # ------------------------------------------------------------------
+    def _deliveries_action(self, name, domain, context=None):
+        action = self.env['ir.actions.act_window']._for_xml_id(
+            'ivorycocoa_secretariat.action_secretariat_cheque_delivery')
+        action.update({
+            'name': name,
+            'domain': domain,
+            'context': context or {},
+        })
+        return action
+
+    def action_view_pending(self):
+        self.ensure_one()
+        return self._deliveries_action(
+            _("À remettre — %s", self.name),
+            [('destination_id', '=', self.id), ('state', '=', 'to_deliver')])
+
+    def action_view_partners(self):
+        self.ensure_one()
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _("Fournisseurs rattachés — %s", self.name),
+            'res_model': 'res.partner',
+            'view_mode': 'tree,form',
+            'views': [(False, 'list'), (False, 'form')],
+            'domain': [('id', 'in', self.partner_ids.ids)],
+            'context': {'create': False},
+        }
+
+    def action_find_existing_cheques(self):
+        """Proposer cette destination aux chèques déjà saisis de ses
+        fournisseurs qui n'en ont pas encore (mise en service, nouveau
+        fournisseur rattaché). Rien n'est modifié sans validation."""
+        self.ensure_one()
+        return self.env['secretariat.cheque.destination.wizard']._open_for_destination(self)
+
+    def _alert_digest_html(self, overdue):
+        """Tableau des chèques en retard, du plus ancien au plus récent.
+
+        Tout passe par ``Markup % valeurs`` : les valeurs (noms de
+        bénéficiaires…) sont échappées, la structure HTML ne l'est pas."""
+        self.ensure_one()
+        cell = "padding:3px 8px;border-bottom:1px solid #e5e7eb"
+        row = Markup(
+            "<tr><td style='%(c)s'>%(number)s</td><td style='%(c)s'>%(beneficiary)s</td>"
+            "<td style='%(c)s;text-align:right'>%(amount)s</td>"
+            "<td style='%(c)s'>%(date)s</td>"
+            "<td style='%(c)s;color:%(colour)s;font-weight:bold'>%(age)s j</td></tr>")
+        rows = Markup("").join(
+            row % {
+                'c': cell,
+                'number': delivery.check_number or "—",
+                'beneficiary': delivery.beneficiary or "",
+                'amount': format_amount(self.env, delivery.amount, delivery.currency_id),
+                'date': format_date(self.env, delivery.emission_date),
+                'colour': '#dc2626' if delivery.alert_level == 'critical' else '#b45309',
+                'age': delivery.age_days,
+            }
+            for delivery in overdue[:50])
+        more = Markup("")
+        if len(overdue) > 50:
+            more = Markup("<p>%s</p>") % _("… et %d autre(s).", len(overdue) - 50)
+        head = Markup("<th style='padding:3px 8px;text-align:%s'>%s</th>")
+        return Markup(
+            "<p>%(intro)s</p><table style='border-collapse:collapse'>"
+            "<thead><tr>%(heads)s</tr></thead><tbody>%(rows)s</tbody></table>"
+            "%(more)s<p>%(outro)s</p>") % {
+                'intro': _("Ces chèques attendent toujours d'être remis à leur "
+                           "bénéficiaire (alerte après %(alert)d j, critique après "
+                           "%(critical)d j) :", alert=self.alert_days,
+                           critical=self.critical_days),
+                'heads': Markup("").join(head % (align, label) for align, label in (
+                    ('left', _("N°")), ('left', _("Bénéficiaire")),
+                    ('right', _("Montant")), ('left', _("Émis le")),
+                    ('left', _("Attente")))),
+                'rows': rows,
+                'more': more,
+                'outro': _("Secrétariat › Chèques › À remettre, pour confirmer "
+                           "les remises."),
+            }

@@ -1,0 +1,280 @@
+# -*- coding: utf-8 -*-
+"""Assistants de la remise des chèques.
+
+* ``secretariat.cheque.destination.wizard`` — le comptable choisit (ou
+  corrige) la destination d'un ou plusieurs chèques, y compris après la
+  validation de la demande. Sert aussi à la mise en service : une
+  destination propose ses fournisseurs aux chèques qui n'en ont pas.
+* ``secretariat.cheque.delivery.confirm.wizard`` — la secrétaire confirme la
+  remise, décharge signée à l'appui.
+* ``secretariat.cheque.delivery.reset.wizard`` — le Responsable annule une
+  remise saisie par erreur, motif obligatoire.
+"""
+
+from datetime import timedelta
+
+from odoo import _, api, fields, models
+from odoo.exceptions import UserError
+from odoo.tools import format_amount, format_date
+
+
+class SecretariatChequeDestinationWizard(models.TransientModel):
+    _name = 'secretariat.cheque.destination.wizard'
+    _description = "Destination des chèques — assistant"
+
+    line_ids = fields.One2many(
+        'secretariat.cheque.destination.wizard.line', 'wizard_id',
+        string="Chèques")
+    apply_all_id = fields.Many2one(
+        'secretariat.cheque.destination',
+        string="Même destination pour tous",
+        help="Remplit toutes les lignes modifiables d'un coup.")
+    origin_destination_id = fields.Many2one(
+        'secretariat.cheque.destination', readonly=True)
+    intro = fields.Char(readonly=True)
+
+    @api.onchange('apply_all_id')
+    def _onchange_apply_all(self):
+        if self.apply_all_id:
+            for line in self.line_ids.filtered(lambda l: not l.locked):
+                line.destination_id = self.apply_all_id
+
+    @api.model
+    def _line_vals(self, check, destination=None):
+        delivery = check.secretariat_delivery_ids[:1]
+        return {
+            'check_id': check.id,
+            'current_destination_id': check.secretariat_destination_id.id,
+            'destination_id': (destination or check.secretariat_destination_id).id,
+            'check_number': check.check_number or _("(sans numéro)"),
+            'beneficiary': check.beneficiary,
+            'partner_name': check.partner_id.display_name,
+            'amount_display': format_amount(self.env, check.amount, check.currency_id),
+            'request_ref': check.payment_request_id.reference,
+            'check_state_label': dict(check._fields['state']._description_selection(
+                self.env)).get(check.state, check.state),
+            'locked': delivery.state == 'delivered',
+        }
+
+    def _open(self, title):
+        return {
+            'type': 'ir.actions.act_window',
+            'name': title,
+            'res_model': self._name,
+            'res_id': self.id,
+            'view_mode': 'form',
+            'views': [(False, 'form')],
+            'target': 'new',
+        }
+
+    @api.model
+    def _open_for_checks(self, checks):
+        checks = checks.sudo().filtered(lambda c: c.state != 'cancelled')
+        if not checks:
+            raise UserError(_("Aucun chèque actif sélectionné."))
+        wizard = self.create({
+            'line_ids': [(0, 0, self._line_vals(check)) for check in checks],
+            'intro': _("Choisissez le secrétariat qui remettra chaque chèque à son "
+                       "bénéficiaire. Une destination vide : le chèque n'est pas "
+                       "suivi par un secrétariat."),
+        })
+        return wizard._open(_("Destination des chèques"))
+
+    @api.model
+    def _open_for_destination(self, destination, days=60):
+        """Chèques des fournisseurs de ``destination`` sans destination :
+        non annulés, et pas encore émis ou émis depuis moins de ``days`` jours."""
+        if not destination.partner_ids:
+            raise UserError(_(
+                "Rattachez d'abord des fournisseurs à « %s ».", destination.name))
+        since = fields.Date.context_today(self) - timedelta(days=days)
+        partners = self.env['res.partner'].sudo().search([
+            ('commercial_partner_id', 'in',
+             destination.partner_ids.commercial_partner_id.ids)])
+        partners |= destination.partner_ids
+        checks = self.env['payment.request.check'].sudo().search([
+            ('company_id', '=', destination.company_id.id),
+            ('secretariat_destination_id', '=', False),
+            ('partner_id', 'in', partners.ids),
+            ('state', '!=', 'cancelled'),
+            '|', ('state', 'in', ('draft', 'ready')),
+                 ('issue_date', '>=', since),
+        ], order='issue_date desc, id desc', limit=500)
+        if not checks:
+            raise UserError(_(
+                "Aucun chèque sans destination pour les fournisseurs de « %(name)s » "
+                "(chèques à émettre, ou émis depuis le %(since)s).",
+                name=destination.name, since=format_date(self.env, since)))
+        wizard = self.create({
+            'origin_destination_id': destination.id,
+            'line_ids': [(0, 0, self._line_vals(check, destination)) for check in checks],
+            'intro': _("%(count)d chèque(s) des fournisseurs de « %(name)s » n'ont pas "
+                       "de destination (à émettre, ou émis depuis le %(since)s). "
+                       "Vérifiez puis appliquez ; videz la destination d'une ligne "
+                       "pour la laisser telle quelle.",
+                       count=len(checks), name=destination.name,
+                       since=format_date(self.env, since)),
+        })
+        return wizard._open(_("Rattacher les chèques existants"))
+
+    def action_apply(self):
+        self.ensure_one()
+        changed = 0
+        for line in self.line_ids.filtered(lambda l: not l.locked):
+            if line.destination_id == line.current_destination_id:
+                continue
+            # Droits contrôlés dans _secretariat_assign_destination, sur
+            # l'utilisateur réel (le sudo sert seulement à lire le chèque).
+            line.check_id.sudo()._secretariat_assign_destination(line.destination_id)
+            changed += 1
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'message': (_("%d chèque(s) mis à jour.", changed) if changed
+                            else _("Aucun changement.")),
+                'type': 'success' if changed else 'info',
+                'sticky': False,
+                'next': {'type': 'ir.actions.act_window_close'},
+            },
+        }
+
+
+class SecretariatChequeDestinationWizardLine(models.TransientModel):
+    _name = 'secretariat.cheque.destination.wizard.line'
+    _description = "Destination des chèques — ligne"
+    _order = 'id'
+
+    wizard_id = fields.Many2one(
+        'secretariat.cheque.destination.wizard', required=True, ondelete='cascade')
+    # Jamais affiché : la ligne recopie ce qu'il faut du chèque, pour que le
+    # Responsable du secrétariat (sans droits Paiements) puisse s'en servir.
+    check_id = fields.Many2one('payment.request.check', required=True,
+                               ondelete='cascade')
+    current_destination_id = fields.Many2one(
+        'secretariat.cheque.destination', string="Actuelle", readonly=True)
+    destination_id = fields.Many2one(
+        'secretariat.cheque.destination', string="Destination")
+    check_number = fields.Char(string="N° chèque", readonly=True)
+    beneficiary = fields.Char(string="Bénéficiaire", readonly=True)
+    partner_name = fields.Char(string="Fournisseur", readonly=True)
+    amount_display = fields.Char(string="Montant", readonly=True)
+    request_ref = fields.Char(string="Demande", readonly=True)
+    check_state_label = fields.Char(string="État", readonly=True)
+    locked = fields.Boolean(string="Déjà remis", readonly=True)
+
+
+class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
+    _name = 'secretariat.cheque.delivery.confirm.wizard'
+    _description = "Confirmer la remise de chèques"
+
+    delivery_ids = fields.Many2many(
+        'secretariat.cheque.delivery',
+        'secretariat_cheque_confirm_wizard_delivery_rel',
+        'wizard_id', 'delivery_id',
+        string="Chèques remis", readonly=True)
+    delivery_count = fields.Integer(compute='_compute_summary')
+    total_display = fields.Char(string="Montant total", compute='_compute_summary')
+    several_beneficiaries = fields.Boolean(compute='_compute_summary')
+    discharge_required = fields.Boolean(compute='_compute_summary')
+
+    delivered_date = fields.Date(
+        string="Remis le", required=True,
+        default=fields.Date.context_today)
+    recipient_name = fields.Char(
+        string="Remis à", required=True,
+        help="Le bénéficiaire, ou la personne qui retire le chèque pour lui.")
+    recipient_id_number = fields.Char(
+        string="Pièce d'identité",
+        help="Numéro de la CNI, du passeport ou de la carte professionnelle.")
+    recipient_phone = fields.Char(string="Téléphone")
+    attachment_ids = fields.Many2many(
+        'ir.attachment',
+        'secretariat_cheque_confirm_wizard_attachment_rel',
+        'wizard_id', 'attachment_id',
+        string="Décharge signée",
+        help="Scan (PDF) ou photo de la décharge signée par la personne qui a "
+             "reçu le chèque. Une seule décharge peut couvrir plusieurs chèques.")
+    note = fields.Text(string="Observations")
+
+    @api.depends('delivery_ids')
+    def _compute_summary(self):
+        for wizard in self:
+            deliveries = wizard.delivery_ids
+            wizard.delivery_count = len(deliveries)
+            wizard.several_beneficiaries = len(deliveries.mapped('partner_id')) > 1
+            wizard.discharge_required = any(deliveries.mapped('tracking_required'))
+            totals = []
+            for currency in deliveries.mapped('currency_id'):
+                amount = sum(deliveries.filtered(
+                    lambda d: d.currency_id == currency).mapped('amount'))
+                totals.append(format_amount(self.env, amount, currency))
+            wizard.total_display = " + ".join(totals)
+
+    @api.model
+    def _open_for(self, deliveries):
+        pending = deliveries.filtered(lambda d: d.state == 'to_deliver')
+        if not pending:
+            raise UserError(_("Aucun des chèques choisis n'est « à remettre »."))
+        if len(pending) != len(deliveries):
+            raise UserError(_(
+                "Choisissez seulement des chèques « à remettre » : %s ne le sont "
+                "pas.", ", ".join((deliveries - pending).mapped('name'))))
+        beneficiaries = set(pending.mapped('beneficiary'))
+        wizard = self.create({
+            'delivery_ids': [(6, 0, pending.ids)],
+            'recipient_name': beneficiaries.pop() if len(beneficiaries) == 1 else False,
+        })
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _("Confirmer la remise"),
+            'res_model': self._name,
+            'res_id': wizard.id,
+            'view_mode': 'form',
+            'views': [(False, 'form')],
+            'target': 'new',
+        }
+
+    def _uploads(self):
+        """Fichiers déposés dans l'assistant, lus avec sudo : le widget les
+        crée sans enregistrement de rattachement (``res_id`` vide), lisibles
+        par leur seul déposant. Seuls ceux du déposant courant sont pris."""
+        files = self.attachment_ids.sudo().filtered(
+            lambda a: a.create_uid == self.env.user or self.env.su)
+        if len(files) != len(self.attachment_ids):
+            raise UserError(_("Joignez vos propres fichiers à la décharge."))
+        return files, [(a.name, a.datas, a.mimetype) for a in files]
+
+    def action_confirm(self):
+        self.ensure_one()
+        files, uploads = self._uploads()
+        self.delivery_ids._confirm_delivery(
+            self.delivered_date, self.recipient_name, self.recipient_id_number,
+            self.recipient_phone, uploads, note=self.note)
+        # Les copies sont rattachées aux remises : les dépôts temporaires
+        # de l'assistant n'ont plus d'usage.
+        files.unlink()
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'message': _("Remise enregistrée : %d chèque(s).", len(self.delivery_ids)),
+                'type': 'success',
+                'sticky': False,
+                'next': {'type': 'ir.actions.act_window_close'},
+            },
+        }
+
+
+class SecretariatChequeDeliveryResetWizard(models.TransientModel):
+    _name = 'secretariat.cheque.delivery.reset.wizard'
+    _description = "Annuler une remise de chèque"
+
+    delivery_id = fields.Many2one(
+        'secretariat.cheque.delivery', required=True, readonly=True)
+    reason = fields.Text(string="Motif", required=True)
+
+    def action_reset(self):
+        self.ensure_one()
+        self.delivery_id._reset_to_deliver(self.reason)
+        return {'type': 'ir.actions.act_window_close'}

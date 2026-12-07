@@ -10,3 +10,4 @@ from . import test_fuel_numbering
 from . import test_usage_delay
 from . import test_fuel_invoice
 from . import test_cheque_delivery
+from . import test_feature_access

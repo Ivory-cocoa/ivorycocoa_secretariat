@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.0.0',
+    'version': '17.0.4.1.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -91,13 +91,25 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
   activité sur les chèques critiques et récapitulatif des chèques en retard.
   Chèque annulé APRÈS sa remise : activité pour le récupérer.
 
-Profils
--------
+Profils et fonctionnalités
+--------------------------
 
-* **Secrétaire** : saisie et import/export des bons, préparation et contrôle
-  des factures de quinzaine.
-* **Responsable du secrétariat** : idem + suppression, paramètres (station par
-  défaut, seuils de délai, numérotation) et configuration des référentiels.
+* **Secrétaire** : l'accès à l'application, rien de plus. Les
+  fonctionnalités s'accordent une à une, secrétaire par secrétaire
+  (Configuration › Accès des secrétaires) :
+
+  - **Carburant** : bons, import/export Excel, état mensuel, engins et
+    bénéficiaires ;
+  - **Facturation des stations** (inclut le carburant) ;
+  - **Remise des chèques** : accordée d'office aux secrétaires d'une
+    destination.
+
+  Une fonctionnalité non accordée n'apparaît ni dans les menus ni dans le
+  tableau de bord, et le serveur en refuse l'usage. Exemple : la secrétaire
+  d'Abidjan n'a que la remise des chèques.
+* **Responsable du secrétariat** : toutes les fonctionnalités, plus la
+  configuration, la suppression des bons, l'annulation d'une remise et
+  l'attribution des accès.
     """,
     'author': 'ICP',
     'website': 'https://www.ivorycocoa.ci',
@@ -114,6 +126,7 @@ Profils
     'data': [
         # Security
         'security/secretariat_security.xml',
+        'security/secretariat_feature_security.xml',
         'security/ir.model.access.csv',
         'security/secretariat_cheque_security.xml',
         # Data
@@ -148,6 +161,7 @@ Profils
         'wizards/secretariat_fuel_invoice_annual_wizard_views.xml',
         'wizards/secretariat_settings_wizard_views.xml',
         'wizards/secretariat_cheque_wizards_views.xml',
+        'wizards/secretariat_access_wizard_views.xml',
         # Menus (en dernier : référencent les actions ci-dessus)
         'views/secretariat_menu_views.xml',
     ],

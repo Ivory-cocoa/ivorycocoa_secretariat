@@ -141,6 +141,31 @@ class TestMobileApi(HttpCase, ChequeDeliveryCommon):
         self.assertEqual(response.json()['error']['code'], 'BUSINESS')
         self.assertEqual(delivery.state, 'to_deliver')
 
+    def _codes_sent_for(self, login):
+        """Comptes qui reçoivent un code pour une demande avec ``login``."""
+        sent = []
+        self.env['secretariat.mobile.otp'].sudo().search([]).unlink()
+        self.env['secretariat.mobile.rate.limit'].sudo().search([]).unlink()
+        with patch.object(SecretariatMobileOtp, '_send_email',
+                          lambda otp, code: sent.append(otp.user_id.login)):
+            response = self._post('/auth/request-otp', {'login': login})
+        self.assertEqual(response.status_code, 200, response.text)
+        return sent
+
+    def test_identifiant_exact_sans_jokers(self):
+        """« % » et « _ » ne sont pas des jokers : seul le compte exact reçoit
+        un code (sinon on désigne un autre compte, et chaque variante échappe
+        à la limite par identifiant)."""
+        for joker in ('sec%', 'sec_san_pedr_', '%', '%@test.ci', 'sec\\_san\\_pedro'):
+            self.assertEqual(self._codes_sent_for(joker), [], joker)
+        # Les vrais identifiants (avec « _ ») et e-mails marchent, sans casse.
+        self.assertEqual(self._codes_sent_for('SEC_SAN_PEDRO'), ['sec_san_pedro'])
+        self.assertEqual(self._codes_sent_for('Sec_San_Pedro@Test.ci'), ['sec_san_pedro'])
+        # Un e-mail partagé par deux comptes ne désigne personne.
+        self.sec_abj.email = self.sec_sp.email
+        self.assertEqual(self._codes_sent_for(self.sec_sp.email), [])
+        self.assertEqual(self._codes_sent_for('sec_san_pedro'), ['sec_san_pedro'])
+
     def test_authentification(self):
         self.assertEqual(self._get('/me').status_code, 401)
         self.assertEqual(self._get('/me', 'jeton-invente').status_code, 401)

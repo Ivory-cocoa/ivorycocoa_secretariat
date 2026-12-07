@@ -273,7 +273,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
       Draft(
         id: _uuid,
         deliveryIds: _ids,
-        label: 'chèque n° ${_d.checkNumber} — ${_d.beneficiary}',
+        label: 'Chèque n° ${_d.checkNumber} — ${_d.beneficiary}',
         recipient: _recipient,
         photos:
             photos ??
@@ -574,19 +574,19 @@ class _DeliverFlowState extends State<DeliverFlow> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (r.upload.isNotEmpty)
+            if (r.preview.isNotEmpty)
               InkWell(
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => PhotoViewer(
-                      bytes: r.upload,
+                      bytes: r.preview,
                       title: 'Page ${index + 1}',
                     ),
                   ),
                 ),
                 child: SizedBox(
                   height: 260,
-                  child: Image.memory(r.upload, fit: BoxFit.contain),
+                  child: Image.memory(r.preview, fit: BoxFit.contain),
                 ),
               ),
             Container(
@@ -948,7 +948,7 @@ class _Criteria extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget row(String label, Criterion c, String read) {
+    Widget row(String label, Criterion c, String read, {bool seen = false}) {
       final (icon, tone) = switch (c) {
         Criterion.match => (Icons.check_circle, Tone.success),
         Criterion.near => (Icons.help, Tone.warning),
@@ -971,7 +971,9 @@ class _Criteria extends StatelessWidget {
             ),
             Expanded(
               child: Text(
-                c == Criterion.unread
+                seen
+                    ? read
+                    : c == Criterion.unread
                     ? 'illisible'
                     : (read.isEmpty ? '—' : 'lu : $read'),
                 style: TextStyle(color: context.colors.onSurfaceVariant),
@@ -992,8 +994,10 @@ class _Criteria extends StatelessWidget {
             row('Bénéficiaire', line.payee, line.payeeRead),
             row(
               'Signature',
-              signature ? Criterion.match : Criterion.unread,
-              signature ? 'présente' : '',
+              // Pas de signature vue : c'est un constat, pas une illisibilité.
+              signature ? Criterion.match : Criterion.mismatch,
+              signature ? 'présente' : 'aucune signature vue',
+              seen: true,
             ),
           ],
         ),

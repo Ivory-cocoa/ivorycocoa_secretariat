@@ -100,10 +100,10 @@ void main() {
     final soft = await analyzePhoto(document(2400, 3200, blur: 15));
     expect(soft.blocking, isFalse);
     expect(soft.issues.map((i) => i.code), contains('blur'));
-    expect(
-      (await analyzePhoto(document(2400, 3200, blur: 30))).blocking,
-      isTrue,
-    );
+    final blurred = await analyzePhoto(document(2400, 3200, blur: 30));
+    expect(blurred.blocking, isTrue);
+    expect(blurred.upload, isEmpty, reason: 'jamais envoyée');
+    expect(blurred.preview, isNotEmpty, reason: 'mais montrée');
     expect((await analyzePhoto(document(700, 900))).blocking, isTrue);
     expect(
       (await analyzePhoto(document(2400, 3200, light: 30))).blocking,

@@ -97,6 +97,14 @@ class Outbox extends ChangeNotifier {
 
   int get count => drafts.length;
 
+  /// Remise gardée sur ce téléphone pour ce chèque (une seule à la fois).
+  Draft? draftFor(int deliveryId) {
+    for (final d in drafts) {
+      if (d.deliveryIds.contains(deliveryId)) return d;
+    }
+    return null;
+  }
+
   Future<void> load() async {
     drafts
       ..clear()

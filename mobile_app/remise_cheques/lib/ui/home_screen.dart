@@ -440,7 +440,7 @@ class _Summary extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Bonjour ${me.user.name.split(' ').first}',
+          'Bonjour ${me.user.name}',
           style: context.text.titleLarge?.copyWith(fontWeight: FontWeight.w700),
         ),
         if (me.destinations.isNotEmpty)
@@ -466,7 +466,7 @@ class _Summary extends StatelessWidget {
             const SizedBox(width: 8),
             tile(
               me.critical > 0
-                  ? 'En retard (${me.critical} critiques)'
+                  ? 'En retard, dont ${plural(me.critical, 'critique')}'
                   : 'En retard',
               me.overdue,
               me.critical > 0
@@ -525,7 +525,9 @@ class _DraftsBanner extends StatelessWidget {
         title: '${plural(outbox.count, 'remise')} en attente sur ce téléphone',
         body: review > 0
             ? '${plural(review, 'remise')} à revoir : la décharge n’a pas été reconnue.'
-            : 'Elles partiront dès que le réseau revient.',
+            : (outbox.count > 1
+                  ? 'Elles partiront dès que le réseau revient.'
+                  : 'Elle partira dès que le réseau revient.'),
         action: TextButton(
           onPressed: () => Navigator.of(
             context,
@@ -562,8 +564,11 @@ class _Menu extends StatelessWidget {
                 title: const Text('Se déconnecter ?'),
                 content: Text(
                   pending > 0
-                      ? '${plural(pending, 'remise')} en attente restent sur ce téléphone '
-                            'et partiront à la prochaine connexion.'
+                      ? pending > 1
+                            ? '$pending remises en attente restent sur ce téléphone '
+                                  'et partiront à la prochaine connexion.'
+                            : 'Une remise en attente reste sur ce téléphone '
+                                  'et partira à la prochaine connexion.'
                       : 'Il faudra un nouveau code pour revenir.',
                 ),
                 actions: [

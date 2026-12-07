@@ -108,6 +108,8 @@ export class SecretariatDashboard extends Component {
             fuel: JSON.parse(JSON.stringify(EMPTY_STATE)),
             billing: JSON.parse(JSON.stringify(EMPTY_BILLING)),
             cheques: { pending_count: 0, overdue_count: 0, critical_count: 0 },
+            // Sections auxquelles l'utilisateur a droit (fonctionnalités).
+            sections: [],
         });
 
         onWillStart(async () => {
@@ -152,6 +154,7 @@ export class SecretariatDashboard extends Component {
             this.state.previousLabel = result.period?.previous_label || "";
             this.state.currency = result.currency || this.state.currency;
             this.state.user = result.user || this.state.user;
+            this.state.sections = result.sections || [];
             this.state.fuel = Object.assign(
                 JSON.parse(JSON.stringify(EMPTY_STATE)), result.fuel || {});
             this.state.billing = Object.assign(
@@ -718,6 +721,14 @@ export class SecretariatDashboard extends Component {
             views: [[false, "form"]],
             target: "current",
         });
+    }
+
+    get hasFuel() {
+        return this.state.sections.includes("fuel");
+    }
+
+    get hasBilling() {
+        return this.state.sections.includes("billing");
     }
 
     openChequeDashboard() {

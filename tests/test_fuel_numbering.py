@@ -131,7 +131,7 @@ class TestSecretariatSettings(SecretariatCase):
         cls.secretary = cls.env['res.users'].create({
             'name': "Secrétaire", 'login': 'secretariat.test.user',
             'groups_id': [(6, 0, [
-                cls.env.ref('ivorycocoa_secretariat.group_secretariat_user').id,
+                cls.env.ref('ivorycocoa_secretariat.group_secretariat_billing').id,
             ])],
         })
         cls.manager = cls.env['res.users'].create({

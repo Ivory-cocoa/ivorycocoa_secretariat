@@ -202,6 +202,49 @@ class SecretariatChequeDestination(models.Model):
                     other=other.name))
 
     # ------------------------------------------------------------------
+    # Accès des secrétaires
+    # ------------------------------------------------------------------
+    @api.constrains('user_ids')
+    def _check_internal_secretaries(self):
+        for record in self:
+            portal = record.user_ids.filtered('share')
+            if portal:
+                raise ValidationError(_(
+                    "%s : seul un utilisateur interne peut être secrétaire d'une "
+                    "destination.", ", ".join(portal.mapped('name'))))
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        records = super().create(vals_list)
+        records._grant_cheque_feature()
+        return records
+
+    def write(self, vals):
+        result = super().write(vals)
+        if 'user_ids' in vals:
+            self._grant_cheque_feature()
+        return result
+
+    def _grant_cheque_feature(self):
+        """Une secrétaire ajoutée à une destination reçoit « Remise des
+        chèques » (et l'accès à l'application) : sinon elle ne verrait pas les
+        chèques qui lui sont adressés. Les autres fonctionnalités ne sont
+        jamais accordées ici.
+
+        Le sudo suit une écriture déjà autorisée sur la destination
+        (Responsable du secrétariat ou administrateur Paiements) et n'accorde
+        que ce groupe-là."""
+        group = self.env.ref('ivorycocoa_secretariat.group_secretariat_cheque').sudo()
+        missing = self.user_ids.filtered(lambda u: not u.share) - group.users
+        if missing:
+            group.write({'users': [(4, user.id) for user in missing]})
+
+    def action_manage_access(self):
+        """Accès des secrétaires de cette destination (Responsable)."""
+        self.ensure_one()
+        return self.env['secretariat.access.wizard']._open(self.user_ids)
+
+    # ------------------------------------------------------------------
     # Destination proposée pour un fournisseur
     # ------------------------------------------------------------------
     @api.model

@@ -81,10 +81,15 @@ class SecretariatDashboard(models.AbstractModel):
     _description = "Tableau de bord du secrétariat — données agrégées"
 
     # Sections assemblées, dans l'ordre d'affichage : (clé, modèle fournisseur)
+    # (clé, modèle fournisseur, fonctionnalité requise) : une section n'est
+    # calculée — et donc affichée — que pour qui a la fonctionnalité.
     _SECTIONS = (
-        ('fuel', 'secretariat.dashboard.fuel'),
-        ('billing', 'secretariat.dashboard.billing'),
-        ('cheques', 'secretariat.dashboard.cheque'),
+        ('fuel', 'secretariat.dashboard.fuel',
+         'ivorycocoa_secretariat.group_secretariat_fuel'),
+        ('billing', 'secretariat.dashboard.billing',
+         'ivorycocoa_secretariat.group_secretariat_billing'),
+        ('cheques', 'secretariat.dashboard.cheque',
+         'ivorycocoa_secretariat.group_secretariat_cheque'),
     )
 
     # =========================================================================
@@ -118,7 +123,9 @@ class SecretariatDashboard(models.AbstractModel):
             },
             'sections': [],
         }
-        for key, model_name in self._SECTIONS:
+        for key, model_name, group in self._SECTIONS:
+            if not self.env.user.has_group(group):
+                continue
             provider = self.env[model_name]
             try:
                 data[key] = provider.get_section_data(

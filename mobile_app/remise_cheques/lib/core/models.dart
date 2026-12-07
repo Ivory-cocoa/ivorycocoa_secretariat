@@ -258,6 +258,30 @@ enum Decision {
   };
 }
 
+/// Signature du bénéficiaire sur la décharge. Seule une signature ajoutée à
+/// la main compte : celle du tireur, reproduite par la photocopie, non.
+enum SignatureState {
+  handwritten(Criterion.match, 'ajoutée à la main'),
+  unclear(Criterion.near, 'douteuse : vérifiez la photo'),
+  copied(Criterion.mismatch, 'photocopiée, pas signée à la remise'),
+  none(Criterion.mismatch, 'aucune signature du bénéficiaire');
+
+  const SignatureState(this.criterion, this.label);
+
+  final Criterion criterion;
+  final String label;
+
+  /// ``signature_state`` du serveur ; un serveur plus ancien ne donne que
+  /// ``signature_present``.
+  static SignatureState parse(dynamic state, bool present) => switch (state) {
+    'handwritten' => handwritten,
+    'unclear' => unclear,
+    'copied' => copied,
+    'none' => none,
+    _ => present ? handwritten : none,
+  };
+}
+
 class DischargeCheck {
   DischargeCheck.fromJson(Map<String, dynamic> j)
     : id = _i(j['id']),
@@ -267,6 +291,11 @@ class DischargeCheck {
       decisionVerdict = _s(j['decision_verdict']),
       message = _s(j['message']),
       signaturePresent = _b(j['signature_present']),
+      signatureState = SignatureState.parse(
+        j['signature_state'],
+        _b(j['signature_present']),
+      ),
+      receiptMentionRead = _s(j['receipt_mention_read']),
       recipientNameRead = _s(j['recipient_name_read']),
       error = _s(j['error']),
       durationS = _d(j['duration_s']),
@@ -286,6 +315,8 @@ class DischargeCheck {
   final String decisionVerdict;
   final String message;
   final bool signaturePresent;
+  final SignatureState signatureState;
+  final String receiptMentionRead;
   final String recipientNameRead;
   final String error;
   final double durationS;

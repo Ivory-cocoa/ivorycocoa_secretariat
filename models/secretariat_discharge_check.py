@@ -105,7 +105,18 @@ class SecretariatDischargeCheck(models.Model):
         'secretariat.cheque.discharge.check.line', 'check_id',
         string="Chèques confrontés")
     document_kind = fields.Char(string="Document lu")
-    signature_present = fields.Boolean(string="Signature vue")
+    signature_present = fields.Boolean(
+        string="Signature vue",
+        help="Signature du bénéficiaire ajoutée à la main sur la décharge "
+             "(la signature du tireur, reproduite par la photocopie, ne "
+             "compte pas).")
+    signature_state = fields.Selection([
+        ('handwritten', "Ajoutée à la main"),
+        ('unclear', "Douteuse"),
+        ('copied', "Photocopiée"),
+        ('none', "Absente"),
+    ], string="Signature du bénéficiaire")
+    receipt_mention_read = fields.Char(string="Mention de réception")
     recipient_name_read = fields.Char(string="Nom écrit")
     result_json = fields.Text(string="Lecture brute")
     model_name = fields.Char(string="Modèle")
@@ -267,6 +278,8 @@ class SecretariatDischargeCheck(models.Model):
             'line_ids': lines,
             'document_kind': result.get('document_kind'),
             'signature_present': result.get('recipient_signature_present'),
+            'signature_state': result.get('signature_state') or 'none',
+            'receipt_mention_read': (result.get('receipt_mention_written') or '')[:128],
             'recipient_name_read': (result.get('recipient_name_written') or '')[:128],
             'result_json': json.dumps(result, ensure_ascii=False, indent=1),
             'model_name': meta.get('model'),
@@ -384,6 +397,9 @@ class SecretariatDischargeCheck(models.Model):
             'decision_verdict': decision.get('verdict'),
             'message': decision.get('message') or self.reasons or '',
             'signature_present': self.signature_present,
+            'signature_state': self.signature_state or (
+                'handwritten' if self.signature_present else 'none'),
+            'receipt_mention_read': self.receipt_mention_read or '',
             'recipient_name_read': self.recipient_name_read or '',
             'error': self.error_message or '',
             'duration_s': self.duration_s,

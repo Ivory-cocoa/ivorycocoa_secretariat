@@ -28,7 +28,7 @@ READ = 'odoo.addons.ivorycocoa_secretariat.models.discharge_reader.read_discharg
 
 def transcription(number='7100001', amount='1 250 000', payee='COOPERATIVE SAN PEDRO TEST',
                   kind='discharge_with_cheque_copy', signature=True, legibility='good',
-                  copies=None, photocopy=True):
+                  copies=None, photocopy=True, **extra):
     if copies is None:
         copies = [{'cheque_number': number, 'micr_line': '', 'amount_figures': amount,
                    'amount_words': '', 'currency': 'F CFA', 'payee': payee, 'bank': 'BRT',
@@ -38,7 +38,7 @@ def transcription(number='7100001', amount='1 250 000', payee='COOPERATIVE SAN P
         'document_kind': kind, 'cheque_copies': copies, 'form_references': [],
         'recipient_signature_present': signature, 'recipient_name_written': 'Jean KOUASSI',
         'recipient_id_number_written': '', 'date_written': '', 'photo_issues': [],
-        'overall_legibility': legibility, 'comments': '',
+        'overall_legibility': legibility, 'comments': '', **extra,
     })
 
 
@@ -99,6 +99,74 @@ class TestDischargeComparison(TransactionCase):
             self.assertEqual(reader.compare(result, expected)['verdict'], verdict,
                              result['cheque_copies'][:1] or result['document_kind'])
 
+    def test_photocopie_signee(self):
+        """La pratique : la photocopie du chèque, signée à la main par le
+        bénéficiaire, est la décharge. La signature du tireur, reproduite par
+        la photocopie, ne vaut pas signature de remise."""
+        expected = {'number': '7100001', 'amount': 1250000.0, 'rounding': 1.0,
+                    'payee': 'COOPERATIVE SAN PEDRO TEST'}
+        signed = dict(drawer_signature_seen=True, recipient_signature_ink='handwritten_on_sheet',
+                      recipient_signature_location='near_cheque_copy',
+                      receipt_mention_written='reçu le 05/12/2026')
+        cases = [
+            # Photocopie signée, classée décharge ou « chèque seul » : acceptée.
+            (transcription(**signed), 'match', 'handwritten'),
+            (transcription(kind='cheque_only', **signed), 'match', 'handwritten'),
+            # Seule la signature du tireur est vue : pas signée.
+            (transcription(kind='cheque_only', signature=False, drawer_signature_seen=True,
+                           recipient_signature_ink='none'), 'not_discharge', 'none'),
+            (transcription(signature=False, drawer_signature_seen=True,
+                           recipient_signature_ink='none'), 'uncertain', 'none'),
+            # Signature photocopiée (décharge signée puis recopiée) : ne compte pas.
+            (transcription(recipient_signature_ink='reproduced_by_copy'), 'uncertain', 'copied'),
+            (transcription(kind='cheque_only', recipient_signature_ink='reproduced_by_copy'),
+             'not_discharge', 'copied'),
+            # Signature douteuse : un humain regarde.
+            (transcription(recipient_signature_ink='unclear'), 'uncertain', 'unclear'),
+            (transcription(kind='cheque_only', recipient_signature_ink='unclear'),
+             'uncertain', 'unclear'),
+            # Le chèque original photographié, même signé : à justifier.
+            (transcription(photocopy=False, **signed), 'uncertain', 'handwritten'),
+            # Signée mais autre chèque : refusée.
+            (transcription(number='5523410', **signed), 'mismatch', 'handwritten'),
+        ]
+        for result, verdict, state in cases:
+            outcome = reader.compare(result, expected)
+            self.assertEqual((outcome['verdict'], outcome['signature_state']),
+                             (verdict, state), (result['document_kind'],
+                                                result['recipient_signature_ink']))
+        outcome = reader.compare(transcription(
+            signature=False, drawer_signature_seen=True, recipient_signature_ink='none'), expected)
+        self.assertIn("signature du tireur", outcome['reasons'][-1])
+        outcome = reader.compare(transcription(recipient_signature_ink='reproduced_by_copy'),
+                                 expected)
+        self.assertIn("fait partie de la photocopie", outcome['reasons'][-1])
+
+    def test_lecture_ancienne_sans_encre(self):
+        """Une lecture d'avant 4.2.1 (sans « recipient_signature_ink ») garde
+        son sens : signature vue = signature à la main."""
+        old = reader.normalize_result({'document_kind': 'discharge_with_cheque_copy',
+                                       'recipient_signature_present': True})
+        self.assertEqual(old['signature_state'], 'handwritten')
+        self.assertTrue(old['recipient_signature_present'])
+        odd = reader.normalize_result({'recipient_signature_present': True,
+                                       'recipient_signature_ink': 'n_importe_quoi',
+                                       'recipient_signature_location': 'ailleurs'})
+        self.assertEqual(odd['signature_state'], 'handwritten')
+        self.assertEqual(odd['recipient_signature_location'], 'none')
+        none = reader.normalize_result({'recipient_signature_present': False,
+                                        'recipient_signature_ink': 'handwritten_on_sheet'})
+        self.assertEqual(none['signature_state'], 'none')
+
+    def test_schema_et_consigne(self):
+        """Le schéma exige les nouveaux champs ; la consigne parle de la
+        photocopie signée et des deux signatures."""
+        for field in ('drawer_signature_seen', 'recipient_signature_ink',
+                      'recipient_signature_location', 'receipt_mention_written'):
+            self.assertIn(field, reader.SCHEMA['required'])
+        self.assertIn('PHOTOCOPIE DU CHÈQUE', reader.SYSTEM_PROMPT)
+        self.assertIn('TIREUR', reader.SYSTEM_PROMPT)
+
     def test_plusieurs_photocopies(self):
         """La décharge d'un bénéficiaire porte ses deux chèques : chacun
         retrouve la sienne."""
@@ -153,6 +221,8 @@ class TestDischargeCheck(ChequeDeliveryCommon):
         read.assert_called_once()
         self.assertEqual(check.verdict, 'match')
         self.assertEqual(check._decision(delivery)['action'], 'confirm')
+        self.assertEqual(check.signature_state, 'handwritten')
+        self.assertEqual(check._to_api()['signature_state'], 'handwritten')
         result = self._confirm_with(check, delivery)
         self.assertEqual(result['state'], 'ok')
         self.assertEqual(delivery.state, 'delivered')
@@ -163,6 +233,23 @@ class TestDischargeCheck(ChequeDeliveryCommon):
         self.assertTrue(check.used)
         with self.assertRaises(UserError, msg="Une photo ne sert qu'une fois."):
             self._confirm_with(check, self._delivery())
+
+    def test_photocopie_signee_seulement_par_le_tireur(self):
+        """Photocopie sans signature du bénéficiaire (seule celle du tireur) :
+        la secrétaire doit justifier, le Responsable est averti."""
+        delivery = self._delivery()
+        check, _read = self._run(delivery, self._expected(
+            delivery, kind='cheque_only', signature=False, drawer_signature_seen=True,
+            recipient_signature_ink='none'))
+        self.assertEqual(check.signature_state, 'none')
+        self.assertFalse(check.signature_present)
+        self.assertNotEqual(check._decision(delivery)['action'], 'confirm')
+        check, _read = self._run(delivery, self._expected(
+            delivery, kind='cheque_only', drawer_signature_seen=True,
+            recipient_signature_ink='handwritten_on_sheet',
+            receipt_mention_written='reçu le 05/12/2026'))
+        self.assertEqual(check._decision(delivery)['action'], 'confirm')
+        self.assertEqual(check.receipt_mention_read, 'reçu le 05/12/2026')
 
     def test_autre_cheque_refuse_sauf_responsable(self):
         delivery = self._delivery()

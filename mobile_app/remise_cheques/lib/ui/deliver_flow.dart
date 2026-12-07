@@ -722,7 +722,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
         tone: Tone.success,
         title: 'Décharge reconnue',
         body: check.message.isEmpty
-            ? 'La photocopie du chèque figure sur la décharge signée.'
+            ? 'La photocopie du chèque est signée par le bénéficiaire.'
             : check.message,
       ),
       Decision.reason => Banner2(
@@ -742,8 +742,8 @@ class _DeliverFlowState extends State<DeliverFlow> {
         tone: Tone.danger,
         title: 'Décharge refusée',
         body:
-            '${check.message}\n\nPhotographiez la décharge de CE chèque, avec '
-            'la photocopie du chèque. En cas de doute, voyez le Responsable du secrétariat.',
+            '${check.message}\n\nPhotographiez la photocopie de CE chèque, signée '
+            'par le bénéficiaire. En cas de doute, voyez le Responsable du secrétariat.',
       ),
       Decision.skip => const Banner2(
         tone: Tone.neutral,
@@ -769,7 +769,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
                   decision != Decision.skip &&
                   !check.aiUnavailable) ...[
                 const SizedBox(height: 12),
-                _Criteria(line: line, signature: check.signaturePresent),
+                _Criteria(line: line, signature: check.signatureState),
               ],
               if (suggested.isNotEmpty) ...[
                 const SizedBox(height: 16),
@@ -894,12 +894,17 @@ class _Tips extends StatelessWidget {
   Widget build(BuildContext context) {
     const tips = [
       (
-        Icons.draw_outlined,
-        'La décharge est signée par la personne qui reçoit le chèque.',
+        Icons.content_copy,
+        'La décharge : la photocopie du chèque (ou le formulaire Odoo avec la photocopie).',
       ),
       (
-        Icons.content_copy,
-        'La photocopie du chèque est visible en entier (numéro, montant, ligne du bas).',
+        Icons.draw_outlined,
+        'La personne qui reçoit le chèque signe au stylo, de préférence bleu, à côté '
+            'du chèque, avec son nom, la date et « reçu ».',
+      ),
+      (
+        Icons.visibility_outlined,
+        'Le chèque reste visible en entier : numéro, montant, ligne du bas.',
       ),
       (Icons.crop_free, 'Toute la page dans le cadre, posée à plat.'),
       (
@@ -944,7 +949,7 @@ class _Criteria extends StatelessWidget {
   const _Criteria({required this.line, required this.signature});
 
   final CheckLine line;
-  final bool signature;
+  final SignatureState signature;
 
   @override
   Widget build(BuildContext context) {
@@ -992,13 +997,8 @@ class _Criteria extends StatelessWidget {
             row('Numéro', line.number, line.numberRead),
             row('Montant', line.amountResult, line.amountRead),
             row('Bénéficiaire', line.payee, line.payeeRead),
-            row(
-              'Signature',
-              // Pas de signature vue : c'est un constat, pas une illisibilité.
-              signature ? Criterion.match : Criterion.mismatch,
-              signature ? 'présente' : 'aucune signature vue',
-              seen: true,
-            ),
+            // Pas de signature vue : c'est un constat, pas une illisibilité.
+            row('Signature', signature.criterion, signature.label, seen: true),
           ],
         ),
       ),

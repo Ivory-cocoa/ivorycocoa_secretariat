@@ -147,6 +147,32 @@ void main() {
     expect(Criterion.parse(null), Criterion.unread);
   });
 
+  test('signature du bénéficiaire : seule la signature à la main compte', () {
+    DischargeCheck parse(Map<String, dynamic> j) =>
+        DischargeCheck.fromJson({'id': 1, ...j});
+    expect(
+      parse({'signature_state': 'handwritten'}).signatureState.criterion,
+      Criterion.match,
+    );
+    expect(
+      parse({'signature_state': 'unclear'}).signatureState.criterion,
+      Criterion.near,
+    );
+    expect(
+      parse({
+        'signature_state': 'copied',
+        'signature_present': false,
+      }).signatureState.criterion,
+      Criterion.mismatch,
+    );
+    // Serveur plus ancien : seulement « signature_present ».
+    expect(
+      parse({'signature_present': true}).signatureState,
+      SignatureState.handwritten,
+    );
+    expect(parse({}).signatureState, SignatureState.none);
+  });
+
   test('lecture d’un chèque, champs manquants ou false (Odoo)', () {
     final d = Delivery.fromJson({
       'id': 3,

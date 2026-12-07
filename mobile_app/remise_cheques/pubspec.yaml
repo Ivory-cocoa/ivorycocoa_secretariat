@@ -1,0 +1,35 @@
+name: remise_cheques
+description: "Remise des chèques — application des secrétariats ICP"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.9.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  intl: any
+  http: ^1.2.0
+  http_parser: ^4.0.2
+  shared_preferences: ^2.2.2
+  # Jeton de connexion chiffré sur le téléphone
+  flutter_secure_storage: ^10.0.0
+  path_provider: ^2.1.5
+  connectivity_plus: ^6.0.3
+  # Prise de vue : scanner de documents (Android : cadrage, redressement)
+  # et appareil photo / fichier en repli (web, téléphone sans Google Play)
+  google_mlkit_document_scanner: ^0.7.1
+  image_picker: ^1.1.2
+  # Contrôle de netteté et compression de la photo avant envoi
+  image: ^4.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

@@ -1,0 +1,429 @@
+# -*- coding: utf-8 -*-
+"""Contrôle de la décharge signée par l'IA, avant de confirmer une remise.
+
+Une **tentative** = une ou plusieurs photos de la décharge, lues par le
+modèle (``discharge_reader``), puis confrontées à chaque chèque concerné :
+le chèque photographié pour, et les autres chèques « à remettre » du même
+bénéficiaire (une décharge imprimée couvre tous ses chèques). Toutes les
+tentatives sont gardées, réussies ou non : c'est la trace de ce qui a été
+photographié, par qui et quand.
+
+Règle (``_decision``), selon le mode de la destination :
+
+==================  ===========================  ==========================
+Verdict             Mode « bloquant »            Mode « avertissement »
+==================  ===========================  ==========================
+conforme            remise confirmée             remise confirmée
+incertain           justification exigée         justification exigée
+photo illisible     reprendre la photo (après    justification exigée
+                    3 essais : justification)
+pas une décharge,   refusé (seul le Responsable  justification exigée
+pas de photocopie,  peut passer outre, motif à
+autre chèque        l'appui)
+IA indisponible     remise confirmée, contrôle   idem
+                    refait plus tard (tâche)
+==================  ===========================  ==========================
+
+Toute remise confirmée sans verdict « conforme » est signalée « à
+vérifier » au Responsable du secrétariat (activité).
+"""
+
+import base64
+import json
+import logging
+from datetime import timedelta
+
+from odoo import _, api, fields, models
+from odoo.exceptions import AccessError, UserError
+
+from . import discharge_reader
+
+_logger = logging.getLogger(__name__)
+
+MANAGER = 'ivorycocoa_secretariat.group_secretariat_manager'
+
+VERDICT_SELECTION = [
+    ('match', "Conforme"),
+    ('uncertain', "Incertain"),
+    ('poor_photo', "Photo illisible"),
+    ('no_cheque_copy', "Pas de photocopie du chèque"),
+    ('not_discharge', "Pas une décharge"),
+    ('mismatch', "Autre chèque"),
+    ('unavailable', "IA indisponible"),
+]
+CRITERION_SELECTION = [
+    ('match', "Conforme"),
+    ('near', "Approchant"),
+    ('mismatch', "Différent"),
+    ('unread', "Illisible"),
+]
+#: Verdicts qui ferment la porte en mode bloquant (Responsable excepté).
+HARD_BLOCK = ('no_cheque_copy', 'not_discharge', 'mismatch')
+#: Photos illisibles tolérées avant d'accepter une justification.
+RETAKE_ATTEMPTS = 3
+#: Une tentative sert à confirmer dans ce délai ; au-delà, reprendre la photo.
+CHECK_VALIDITY = timedelta(hours=12)
+#: Longueur minimale d'une justification.
+REASON_MIN_LENGTH = 10
+#: Tentatives du contrôle différé (IA indisponible au moment de la remise).
+MAX_DEFERRED_RETRIES = 6
+
+
+class SecretariatDischargeCheck(models.Model):
+    _name = 'secretariat.cheque.discharge.check'
+    _description = "Contrôle d'une décharge par l'IA"
+    _order = 'id desc'
+    _rec_name = 'name'
+
+    name = fields.Char(compute='_compute_name')
+    company_id = fields.Many2one(
+        'res.company', related='delivery_id.company_id', store=True)
+    delivery_id = fields.Many2one(
+        'secretariat.cheque.delivery', string="Chèque photographié",
+        required=True, index=True, ondelete='cascade')
+    destination_id = fields.Many2one(
+        related='delivery_id.destination_id', store=True)
+    user_id = fields.Many2one(
+        'res.users', string="Par", required=True, index=True,
+        default=lambda self: self.env.user, ondelete='restrict')
+    channel = fields.Selection(
+        [('mobile', "Application mobile"), ('web', "Odoo"),
+         ('deferred', "Contrôle différé")],
+        string="Canal", required=True, default='web')
+    client_uuid = fields.Char(
+        string="Identifiant de l'envoi", index=True, copy=False,
+        help="Fourni par l'application : un même envoi répété (réseau "
+             "coupé) ne crée pas deux contrôles.")
+    attachment_ids = fields.Many2many(
+        'ir.attachment', 'secretariat_discharge_check_attachment_rel',
+        'check_id', 'attachment_id', string="Photos")
+    verdict = fields.Selection(VERDICT_SELECTION, string="Verdict",
+                               required=True, default='unavailable')
+    reasons = fields.Text(string="Constats")
+    error_message = fields.Char(string="Erreur")
+    line_ids = fields.One2many(
+        'secretariat.cheque.discharge.check.line', 'check_id',
+        string="Chèques confrontés")
+    document_kind = fields.Char(string="Document lu")
+    signature_present = fields.Boolean(string="Signature vue")
+    recipient_name_read = fields.Char(string="Nom écrit")
+    result_json = fields.Text(string="Lecture brute")
+    model_name = fields.Char(string="Modèle")
+    input_tokens = fields.Integer()
+    output_tokens = fields.Integer()
+    duration_s = fields.Float(string="Durée (s)", digits=(6, 1))
+    used = fields.Boolean(
+        string="Ayant servi", readonly=True,
+        help="La remise a été confirmée avec ce contrôle.")
+
+    _sql_constraints = [
+        ('client_uuid_uniq', 'UNIQUE(client_uuid)',
+         "Cet envoi a déjà été contrôlé."),
+    ]
+
+    @api.depends('delivery_id', 'create_date')
+    def _compute_name(self):
+        for check in self:
+            check.name = _("Contrôle n° %(id)s — %(cheque)s",
+                           id=check.id or '…', cheque=check.delivery_id.name or '')
+
+    # ------------------------------------------------------------------
+    # Création d'un contrôle
+    # ------------------------------------------------------------------
+    @api.model
+    def _candidates(self, deliveries):
+        """Chèques auxquels confronter la photo : ceux choisis, plus les
+        autres chèques « à remettre » du même bénéficiaire que l'utilisateur
+        voit (une décharge imprimée les regroupe)."""
+        Delivery = self.env['secretariat.cheque.delivery']
+        others = Delivery.browse()
+        for delivery in deliveries:
+            domain = [('state', '=', 'to_deliver'),
+                      ('destination_id', '=', delivery.destination_id.id),
+                      ('id', 'not in', deliveries.ids)]
+            if delivery.partner_id:
+                domain.append(('partner_id', '=', delivery.partner_id.id))
+            else:
+                domain.append(('beneficiary', '=ilike', delivery.beneficiary or ''))
+            others |= Delivery.search(domain, limit=20)
+        return deliveries | others
+
+    @api.model
+    def _create_and_run(self, deliveries, files, channel='web', client_uuid=None):
+        """Enregistre les photos et lance la lecture.
+
+        ``deliveries`` : chèques choisis par la secrétaire (le premier est
+        « le chèque photographié »). ``files`` : liste de
+        ``(nom, contenu binaire, type MIME)``. Contrôle des droits : ceux
+        d'une remise (la secrétaire de la destination, ou le Responsable).
+        """
+        if not deliveries:
+            raise UserError(_("Aucun chèque à contrôler."))
+        deliveries._check_user_can_act()
+        if client_uuid:
+            existing = self.sudo().search([('client_uuid', '=', client_uuid)], limit=1)
+            if existing:
+                if existing.user_id != self.env.user:
+                    raise AccessError(_("Cet envoi appartient à une autre personne."))
+                return existing.with_env(self.env)
+        not_pending = deliveries.filtered(lambda d: d.state != 'to_deliver')
+        if not_pending:
+            raise UserError(_("Ces chèques ne sont plus « à remettre » : %s",
+                              ", ".join(not_pending.mapped('name'))))
+        if not files:
+            raise UserError(_("Photographiez la décharge signée."))
+        if len(files) > discharge_reader.MAX_FILES:
+            raise UserError(_("Quatre photos au plus par décharge."))
+        for name, _raw, mimetype in files:
+            if not (mimetype or '').startswith(('image/', 'application/pdf')):
+                raise UserError(_("« %s » n'est ni une photo ni un PDF.", name))
+
+        main = deliveries[0]
+        check = self.sudo().create({
+            'delivery_id': main.id,
+            'user_id': self.env.user.id,
+            'channel': channel,
+            'client_uuid': client_uuid or False,
+        })
+        Attachment = self.env['ir.attachment'].sudo()
+        attachments = Attachment.browse()
+        for index, (name, raw, mimetype) in enumerate(files, start=1):
+            attachments |= Attachment.create({
+                'name': name or _("Décharge %s.jpg", index),
+                'raw': raw,
+                'mimetype': mimetype,
+                'res_model': self._name,
+                'res_id': check.id,
+            })
+        check.attachment_ids = [(6, 0, attachments.ids)]
+        check._run(self._candidates(deliveries))
+        return check.with_env(self.env)
+
+    def _files(self):
+        self.ensure_one()
+        return [a.raw for a in self.attachment_ids.sudo() if a.raw]
+
+    @api.model
+    def _ai_active(self, deliveries):
+        """Le contrôle s'applique : une clé d'API est configurée et une des
+        destinations ne l'a pas désactivé."""
+        if not discharge_reader.get_config(self.env)[0]:
+            return False
+        return any(mode != 'off' for mode in
+                   deliveries.mapped('destination_id.discharge_ai_mode'))
+
+    def _run(self, candidates):
+        """Lecture par l'IA puis confrontation à ``candidates``. Ne lève
+        pas : une panne donne le verdict « IA indisponible »."""
+        self.ensure_one()
+        check = self.sudo()
+        if not self._ai_active(candidates):
+            check.write({'verdict': 'unavailable',
+                         'error_message': _("Contrôle par l'IA désactivé ou non configuré."),
+                         'reasons': False})
+            check.line_ids = [(5, 0, 0)] + [
+                (0, 0, {'delivery_id': d.id, 'verdict': 'unavailable'})
+                for d in candidates]
+            return
+        try:
+            result, meta = discharge_reader.read_discharge(self.env, check._files())
+        except discharge_reader.DischargeReadError as exc:
+            _logger.warning("Contrôle de décharge %s : %s", check.id, exc)
+            check.write({'verdict': 'unavailable', 'error_message': str(exc)[:250],
+                         'reasons': str(exc)})
+            check.line_ids = [(5, 0, 0)] + [
+                (0, 0, {'delivery_id': d.id, 'verdict': 'unavailable'})
+                for d in candidates]
+            return
+        check._apply_result(result, meta, candidates)
+
+    def _apply_result(self, result, meta, candidates):
+        """Enregistre la lecture et le verdict de chaque chèque."""
+        self.ensure_one()
+        lines = [(5, 0, 0)]
+        main = self.delivery_id
+        main_outcome = None
+        for delivery in candidates:
+            outcome = discharge_reader.compare(result, delivery._discharge_expected())
+            if delivery == main:
+                main_outcome = outcome
+            lines.append((0, 0, {
+                'delivery_id': delivery.id,
+                'verdict': outcome['verdict'],
+                'number_result': outcome['number'],
+                'amount_result': outcome['amount'],
+                'payee_result': outcome['payee'],
+                'number_read': outcome['number_read'][:64],
+                'amount_read': outcome['amount_read'][:64],
+                'payee_read': outcome['payee_read'][:128],
+                'reasons': "\n".join(outcome['reasons']),
+            }))
+        main_outcome = main_outcome or discharge_reader.compare(
+            result, main._discharge_expected())
+        self.write({
+            'verdict': main_outcome['verdict'],
+            'reasons': "\n".join(main_outcome['reasons']),
+            'error_message': False,
+            'line_ids': lines,
+            'document_kind': result.get('document_kind'),
+            'signature_present': result.get('recipient_signature_present'),
+            'recipient_name_read': (result.get('recipient_name_written') or '')[:128],
+            'result_json': json.dumps(result, ensure_ascii=False, indent=1),
+            'model_name': meta.get('model'),
+            'input_tokens': meta.get('input_tokens') or 0,
+            'output_tokens': meta.get('output_tokens') or 0,
+            'duration_s': meta.get('duration_s') or 0.0,
+        })
+
+    # ------------------------------------------------------------------
+    # Décision
+    # ------------------------------------------------------------------
+    def _lines_for(self, deliveries):
+        self.ensure_one()
+        lines = self.line_ids.filtered(lambda l: l.delivery_id in deliveries)
+        missing = deliveries - lines.delivery_id
+        if missing:
+            raise UserError(_(
+                "Cette photo n'a pas été confrontée à : %s. Reprenez la photo "
+                "en choisissant ces chèques.", ", ".join(missing.mapped('name'))))
+        return lines
+
+    def _decision(self, deliveries, user=None):
+        """Ce que la règle permet pour confirmer ``deliveries`` avec ce
+        contrôle : dict ``action`` ('confirm' | 'reason' | 'retake' |
+        'blocked' | 'skip'), ``verdict``, ``message``."""
+        self.ensure_one()
+        user = user or self.env.user
+        modes = set(deliveries.mapped('destination_id.discharge_ai_mode'))
+        if modes <= {'off'} or not self._ai_active(deliveries):
+            return {'action': 'skip', 'verdict': self.verdict, 'message': ''}
+        mode = 'block' if 'block' in modes else 'warn'
+        lines = self._lines_for(deliveries)
+        verdict = discharge_reader.worst(lines.mapped('verdict')) \
+            if 'unavailable' not in lines.mapped('verdict') else 'unavailable'
+        reasons = "\n".join(filter(None, set(lines.mapped('reasons')))) or self.reasons or ''
+        if verdict == 'match':
+            return {'action': 'confirm', 'verdict': verdict, 'message': reasons}
+        if verdict == 'unavailable':
+            return {'action': 'confirm', 'verdict': verdict, 'message': _(
+                "Contrôle par l'IA indisponible (%s). La remise peut être "
+                "confirmée : la décharge sera contrôlée automatiquement plus "
+                "tard.", self.error_message or _("panne passagère"))}
+        if mode == 'warn' or verdict == 'uncertain':
+            return {'action': 'reason', 'verdict': verdict, 'message': reasons}
+        if verdict == 'poor_photo':
+            attempts = self.sudo().search_count([
+                ('delivery_id', 'in', deliveries.ids),
+                ('verdict', '=', 'poor_photo')])
+            if attempts >= RETAKE_ATTEMPTS:
+                return {'action': 'reason', 'verdict': verdict, 'message': reasons}
+            return {'action': 'retake', 'verdict': verdict, 'message': reasons}
+        if user.has_group(MANAGER):
+            return {'action': 'reason', 'verdict': verdict, 'message': reasons}
+        return {'action': 'blocked', 'verdict': verdict, 'message': reasons}
+
+    def _suggested_deliveries(self, chosen):
+        """Autres chèques du même bénéficiaire reconnus sur la photo."""
+        self.ensure_one()
+        return self.line_ids.filtered(
+            lambda l: l.verdict == 'match' and l.delivery_id not in chosen
+            and l.delivery_id.state == 'to_deliver').delivery_id
+
+    def _confirm(self, deliveries, delivered_date, recipient_name,
+                 recipient_id_number=False, recipient_phone=False,
+                 reason=False, note=False):
+        """Confirme la remise de ``deliveries`` avec la décharge de ce
+        contrôle, si la règle le permet."""
+        self.ensure_one()
+        deliveries._check_user_can_act()
+        if self.user_id != self.env.user and not self.env.user.has_group(MANAGER):
+            raise AccessError(_("Ce contrôle a été fait par une autre personne."))
+        if self.used:
+            raise UserError(_("Cette photo a déjà servi à confirmer une remise."))
+        if fields.Datetime.now() - self.create_date > CHECK_VALIDITY:
+            raise UserError(_(
+                "La photo date de plus de 12 heures : reprenez-la pour confirmer."))
+        decision = self._decision(deliveries)
+        action = decision['action']
+        if action == 'retake':
+            raise UserError(_("Photo à reprendre : %s", decision['message']))
+        if action == 'blocked':
+            raise UserError(_(
+                "La décharge ne correspond pas au chèque : %s\n\nReprenez la "
+                "photo de la bonne décharge, ou demandez au Responsable du "
+                "secrétariat.", decision['message']))
+        reason = (reason or '').strip()
+        if action == 'reason' and len(reason) < REASON_MIN_LENGTH:
+            raise UserError(_(
+                "Le contrôle n'a pas confirmé la décharge (%s). Expliquez en "
+                "une phrase pourquoi vous confirmez quand même.",
+                decision['message'] or dict(VERDICT_SELECTION)[decision['verdict']]))
+        uploads = [(a.name, a.datas, a.mimetype) for a in self.attachment_ids.sudo()]
+        deliveries._confirm_delivery(
+            delivered_date, recipient_name, recipient_id_number,
+            recipient_phone, uploads, note=note)
+        state = {'confirm': 'ok', 'reason': 'review', 'skip': 'none'}[action]
+        if action == 'confirm' and decision['verdict'] == 'unavailable':
+            state = 'pending'
+        self.sudo().used = True
+        deliveries._set_discharge_ai(self, state, reason if action == 'reason' else False)
+        return {'state': state, 'verdict': decision['verdict']}
+
+    # ------------------------------------------------------------------
+    # Pour l'application et l'assistant
+    # ------------------------------------------------------------------
+    def _to_api(self, chosen=None):
+        self.ensure_one()
+        chosen = chosen or self.delivery_id
+        decision = self._decision(chosen) if chosen else {}
+        return {
+            'id': self.id,
+            'verdict': self.verdict,
+            'verdict_label': dict(VERDICT_SELECTION).get(self.verdict, ''),
+            'decision': decision.get('action'),
+            'decision_verdict': decision.get('verdict'),
+            'message': decision.get('message') or self.reasons or '',
+            'signature_present': self.signature_present,
+            'recipient_name_read': self.recipient_name_read or '',
+            'error': self.error_message or '',
+            'duration_s': self.duration_s,
+            'created_at': fields.Datetime.to_string(self.create_date) + 'Z',
+            'lines': [line._to_api() for line in self.line_ids],
+            'suggested_delivery_ids': self._suggested_deliveries(chosen).ids,
+        }
+
+
+class SecretariatDischargeCheckLine(models.Model):
+    _name = 'secretariat.cheque.discharge.check.line'
+    _description = "Chèque confronté à une décharge"
+    _order = 'id'
+
+    check_id = fields.Many2one('secretariat.cheque.discharge.check',
+                               required=True, ondelete='cascade', index=True)
+    delivery_id = fields.Many2one('secretariat.cheque.delivery', string="Chèque",
+                                  required=True, ondelete='cascade', index=True)
+    verdict = fields.Selection(VERDICT_SELECTION, required=True)
+    number_result = fields.Selection(CRITERION_SELECTION, string="Numéro")
+    amount_result = fields.Selection(CRITERION_SELECTION, string="Montant")
+    payee_result = fields.Selection(CRITERION_SELECTION, string="Bénéficiaire")
+    number_read = fields.Char(string="Numéro lu")
+    amount_read = fields.Char(string="Montant lu")
+    payee_read = fields.Char(string="Bénéficiaire lu")
+    reasons = fields.Text(string="Constats")
+
+    def _to_api(self):
+        self.ensure_one()
+        delivery = self.delivery_id
+        return {
+            'delivery_id': delivery.id,
+            'check_number': delivery.check_number or '',
+            'amount': delivery.amount,
+            'verdict': self.verdict,
+            'number': self.number_result or 'unread',
+            'amount_result': self.amount_result or 'unread',
+            'payee': self.payee_result or 'unread',
+            'number_read': self.number_read or '',
+            'amount_read': self.amount_read or '',
+            'payee_read': self.payee_read or '',
+            'reasons': self.reasons or '',
+        }

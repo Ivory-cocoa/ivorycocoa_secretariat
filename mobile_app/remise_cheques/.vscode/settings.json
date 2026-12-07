@@ -1,0 +1,8 @@
+{
+    // Le code de ce projet est au format `dart format` : on peut formater à
+    // l'enregistrement sans produire de diffs parasites.
+    "[dart]": {
+        "editor.formatOnSave": true,
+        "editor.formatOnType": true
+    }
+}

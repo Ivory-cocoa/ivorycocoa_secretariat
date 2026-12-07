@@ -27,8 +27,9 @@ from odoo.tests.common import TransactionCase, tagged
 PDF = base64.b64encode(b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n")
 
 
-@tagged('post_install', '-at_install', 'secretariat_cheque')
-class TestChequeDelivery(TransactionCase):
+class ChequeDeliveryCommon(TransactionCase):
+    """Mise en place partagée (sans test) : destinations, secrétaires,
+    chèques. Reprise par les tests de l'application mobile et de l'IA."""
 
     @classmethod
     def setUpClass(cls):
@@ -126,6 +127,11 @@ class TestChequeDelivery(TransactionCase):
             vals['attachment_ids'] = [(6, 0, attachment.ids)]
         wizard.write(vals)
         return wizard.action_confirm()
+
+
+
+@tagged('post_install', '-at_install', 'secretariat_cheque')
+class TestChequeDelivery(ChequeDeliveryCommon):
 
     # ------------------------------------------------------------------
     # Destination proposée

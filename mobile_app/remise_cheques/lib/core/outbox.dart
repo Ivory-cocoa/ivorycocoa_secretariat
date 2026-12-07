@@ -150,6 +150,7 @@ class Outbox extends ChangeNotifier {
             deliveryIds: draft.deliveryIds,
             photos: draft.photos,
             clientUuid: draft.id,
+            idNumber: draft.recipient.idNumber,
           );
           draft.checkId = check.id;
           if (check.decision == Decision.confirm ||

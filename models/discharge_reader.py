@@ -63,6 +63,9 @@ SIGNATURE_LOCATIONS = ('form_signature_zone', 'near_cheque_copy',
                        'over_cheque_copy', 'none')
 #: État retenu par le serveur (``signature_state``).
 SIGNATURE_STATES = ('handwritten', 'unclear', 'copied', 'none')
+#: Pièce d'identité photocopiée sur la décharge.
+ID_DOCUMENT_KINDS = ('cni', 'passport', 'consular_card', 'residence_card',
+                     'driving_licence', 'professional_card', 'other', 'none')
 PHOTO_ISSUES = ('blurry', 'too_dark', 'glare', 'cropped', 'skewed', 'too_far',
                 'shadow', 'low_contrast')
 
@@ -116,6 +119,15 @@ SCHEMA = _obj({
     'receipt_mention_written': _STR,
     'recipient_name_written': _STR,
     'recipient_id_number_written': _STR,
+    'id_document': _obj({
+        'present': {'type': 'boolean'},
+        'kind': _enum(ID_DOCUMENT_KINDS),
+        'number': _STR,
+        'surname': _STR,
+        'given_names': _STR,
+        'expiry_date': _STR,
+        'legibility': _enum(LEGIBILITY),
+    }),
     'date_written': _STR,
     'photo_issues': {'type': 'array', 'items': _enum(PHOTO_ISSUES)},
     'overall_legibility': _enum(LEGIBILITY),
@@ -125,15 +137,17 @@ SCHEMA = _obj({
 SYSTEM_PROMPT = """\
 Tu examines la photo (ou le scan) d'une DÉCHARGE DE REMISE DE CHÈQUE, chez \
 IVORY COCOA PRODUCTS (Côte d'Ivoire). Le secrétariat remet un chèque à son \
-bénéficiaire ; celui-ci signe une décharge qui doit porter la PHOTOCOPIE du \
-chèque remis. Ta transcription sert à vérifier que la décharge correspond \
-bien au chèque ET que le bénéficiaire l'a signée : transcris fidèlement ce \
-qui est visible, sans rien deviner ni corriger. Une valeur illisible ou \
-absente vaut "" (chaîne vide).
+bénéficiaire (un fournisseur) ; celui-ci signe une décharge qui porte la \
+PHOTOCOPIE du chèque remis ET, d'ordinaire, la PHOTOCOPIE DE SA PIÈCE \
+D'IDENTITÉ (CNI, passeport…). Ta transcription sert à vérifier que la \
+décharge correspond bien au chèque, à la personne, et que celle-ci l'a \
+signée : transcris fidèlement ce qui est visible, sans rien deviner ni \
+corriger. Une valeur illisible ou absente vaut "" (chaîne vide).
 
 Les deux formes de décharge :
-1. LA PLUS COURANTE : la PHOTOCOPIE DU CHÈQUE, sur une feuille, que le \
-bénéficiaire a signée à la main au stylo, à côté, en dessous ou par-dessus \
+1. LA PLUS COURANTE : la PHOTOCOPIE DU CHÈQUE et, sur la même feuille, la \
+PHOTOCOPIE DE LA PIÈCE D'IDENTITÉ du bénéficiaire (recto, parfois verso), \
+feuille que le bénéficiaire a signée à la main au stylo, à côté, en dessous ou par-dessus \
 l'image du chèque, souvent avec son nom, la date, un numéro de pièce \
 d'identité ou de téléphone et une mention (« reçu », « reçu le … », « bon \
 pour décharge », « pour acquit »). Une telle feuille EST une décharge : \
@@ -151,7 +165,7 @@ chèque, souvent avec un cachet), et en bas la ligne magnétique (CMC7 : \
 groupes de chiffres séparés par des symboles). Le numéro du chèque (souvent \
 7 chiffres) est imprimé en haut du chèque ET au début de la ligne CMC7.
 
-DEUX SIGNATURES À NE PAS CONFONDRE — c'est le point le plus important :
+TROIS SIGNATURES À NE PAS CONFONDRE — c'est le point le plus important :
 - la signature du TIREUR fait partie du chèque : sur une photocopie, elle \
 est reproduite comme le reste (même gris ou même noir que l'impression, \
 plate, à l'emplacement de la signature du chèque, souvent avec un cachet). \
@@ -160,8 +174,12 @@ Elle ne prouve PAS la remise ;
 au stylo, directement sur la feuille : encre souvent bleue (ou noire plus \
 franche que la copie), trait vivant, parfois en surimpression du chèque, \
 souvent accompagnée d'un nom, d'une date ou de « reçu ».
-Si la seule signature visible est celle du tireur sur l'image du chèque, le \
-bénéficiaire N'A PAS signé : « recipient_signature_present » = false.
+- la signature du TITULAIRE imprimée sur la pièce d'identité (la CNI \
+ivoirienne et le passeport en portent une) est elle aussi reproduite par la \
+photocopie : elle ne prouve PAS la remise.
+Si les seules signatures visibles sont celles du tireur sur l'image du \
+chèque ou du titulaire sur l'image de la pièce, le bénéficiaire N'A PAS \
+signé : « recipient_signature_present » = false.
 
 Indique dans « document_kind » :
 - « discharge_with_cheque_copy » : une décharge qui montre au moins une \
@@ -216,8 +234,22 @@ d'un formulaire), « near_cheque_copy » (à côté ou sous l'image du chèque),
 signature du tireur), « none » ;
 - « receipt_mention_written » : la mention de réception manuscrite telle \
 qu'écrite (« reçu le 05/12/2026 », « bon pour décharge »…), sinon "" ;
-- « recipient_name_written », « recipient_id_number_written », \
-« date_written » : ce que la personne a écrit à la main ;
+- « recipient_name_written », « date_written » : ce que la personne a \
+écrit à la main ;
+- « recipient_id_number_written » : un numéro de pièce d'identité ÉCRIT À \
+LA MAIN sur la feuille, s'il y en a un, sinon "" (celui de la photocopie \
+de la pièce va dans « id_document ») ;
+- « id_document » : la PHOTOCOPIE DE LA PIÈCE D'IDENTITÉ portée sur la \
+décharge. « present » : true si une telle photocopie est visible ; \
+« kind » : « cni » (carte nationale d'identité), « passport », \
+« consular_card », « residence_card » (carte de séjour/résident), \
+« driving_licence », « professional_card », « other », « none » si aucune ; \
+« number » : le numéro de la pièce (sur la CNI ivoirienne, le numéro de la \
+carte, par exemple « CI001234567 », pas le NNI) recopié caractère par \
+caractère ; « surname », « given_names » : nom et prénoms imprimés ; \
+« expiry_date » : date d'expiration (jj/mm/aaaa si possible) ; \
+« legibility » : lisibilité de la pièce. La ligne magnétique et le numéro du \
+chèque ne sont pas une pièce d'identité ;
 - « photo_issues » : défauts de la photo qui gênent la lecture ;
 - « overall_legibility » : lisibilité de l'ensemble ;
 - « comments » : une ou deux phrases sur ce qui gêne ou étonne (ratures, \
@@ -404,6 +436,9 @@ def normalize_result(result):
     state, ink = signature_state(result)
     location = result.get('recipient_signature_location')
     location = location if location in SIGNATURE_LOCATIONS else 'none'
+    id_doc = result.get('id_document') if isinstance(result.get('id_document'), dict) else {}
+    id_kind = id_doc.get('kind') if id_doc.get('kind') in ID_DOCUMENT_KINDS else (
+        'other' if id_doc.get('present') else 'none')
     return {
         'document_kind': kind if kind in DOCUMENT_KINDS else 'other',
         'cheque_copies': copies,
@@ -416,6 +451,15 @@ def normalize_result(result):
         'receipt_mention_written': text(result.get('receipt_mention_written')),
         'recipient_name_written': text(result.get('recipient_name_written')),
         'recipient_id_number_written': text(result.get('recipient_id_number_written')),
+        'id_document': {
+            'present': bool(id_doc.get('present')) and id_kind != 'none',
+            'kind': id_kind,
+            'number': text(id_doc.get('number')),
+            'surname': text(id_doc.get('surname')),
+            'given_names': text(id_doc.get('given_names')),
+            'expiry_date': text(id_doc.get('expiry_date')),
+            'legibility': id_doc.get('legibility') if id_doc.get('legibility') in LEGIBILITY else 'fair',
+        },
         'date_written': text(result.get('date_written')),
         'photo_issues': [i for i in result.get('photo_issues') or [] if i in PHOTO_ISSUES],
         'overall_legibility': legibility if legibility in LEGIBILITY else 'fair',
@@ -490,6 +534,62 @@ def name_similarity(expected, read):
     joined = difflib.SequenceMatcher(None, ''.join(sorted(a)), ''.join(sorted(b))).ratio()
     return round(max(forward, joined), 2)
 
+
+
+#: Mots qui désignent le type de pièce, pas son numéro.
+_ID_TYPE_WORDS = {
+    'CNI', 'CARTE', 'NATIONALE', 'IDENTITE', 'PASSEPORT', 'PASSPORT', 'PASS',
+    'CONSULAIRE', 'PROFESSIONNELLE', 'PRO', 'PERMIS', 'CONDUIRE', 'DE', 'D',
+    'ATTESTATION', 'ID', 'N', 'NO', 'NUM', 'NUMERO', 'PIECE', 'CC', 'CP',
+}
+#: Caractères qu'une écriture à la main fait souvent confondre.
+_ID_LOOKALIKES = str.maketrans('OQDILSBZG', '000115826')
+
+
+def id_number_key(value):
+    """Numéro de pièce comparable : majuscules sans accents, type de pièce
+    et ponctuation retirés (« CNI n° CI 0012-345 » → « CI0012345 »)."""
+    value = unicodedata.normalize('NFKD', value or '')
+    value = ''.join(c for c in value if not unicodedata.combining(c)).upper()
+    words = re.findall(r'[A-Z0-9]+', value)
+    # Les mots du type ne sont retirés qu'en tête : un numéro peut
+    # contenir « CI », « PRO »…
+    while words and words[0] in _ID_TYPE_WORDS:
+        words.pop(0)
+    return ''.join(words)
+
+
+def id_document_reading(result):
+    """(numéro lu, nom lu, photocopie vue) de la pièce d'identité : celle
+    photocopiée sur la décharge d'abord, sinon un numéro écrit à la main."""
+    doc = (result or {}).get('id_document') or {}
+    if not doc.get('present'):
+        return (result or {}).get('recipient_id_number_written') or '', '', False
+    name = " ".join(filter(None, [doc.get('surname'), doc.get('given_names')]))
+    number = doc.get('number') or (result or {}).get('recipient_id_number_written') or ''
+    return number, name, True
+
+
+def compare_id_number(expected, read):
+    """Numéro de pièce saisi par la secrétaire / écrit sur la décharge :
+    'match' | 'near' (un ou deux caractères mal lus) | 'mismatch' | 'unread'
+    (rien d'écrit, ou rien de saisi)."""
+    want, got = id_number_key(expected), id_number_key(read)
+    if not want or not got:
+        return 'unread'
+    if want == got:
+        return 'match'
+    loose_want = want.translate(_ID_LOOKALIKES)
+    loose_got = got.translate(_ID_LOOKALIKES)
+    if loose_want == loose_got:
+        return 'match'
+    # Préfixe de série écrit d'un côté seulement (« CI0012345 » / « 0012345 »).
+    shorter, longer = sorted((loose_want, loose_got), key=len)
+    if len(shorter) >= 6 and longer.endswith(shorter) and len(longer) - len(shorter) <= 3:
+        return 'match'
+    if len(shorter) >= 5 and difflib.SequenceMatcher(None, loose_want, loose_got).ratio() >= 0.85:
+        return 'near'
+    return 'mismatch'
 
 def compare_number(expected, copy):
     """'match' | 'near' (un chiffre d'écart) | 'mismatch' | 'unread'."""

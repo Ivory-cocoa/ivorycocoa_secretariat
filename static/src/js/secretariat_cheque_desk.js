@@ -25,6 +25,8 @@ const IMAGE_MAX_SIDE = 2600;
 const IMAGE_MIN_SIDE = 1000;
 const ACCEPT = "application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif";
 
+// Lettres ou chiffres au moins dans le numéro (même règle que le serveur).
+const ID_MIN_CHARS = 5;
 const ID_TYPES = ["CNI", "Passeport", "Carte consulaire", "Permis", "Carte professionnelle", "Autre"];
 
 export const STEPS = [
@@ -38,10 +40,10 @@ export const STEPS = [
 export const CHECKLIST = [
     { key: "copy", title: "Photocopie du chèque, en entier",
       text: "Numéro, montant, bénéficiaire et la ligne du bas lisibles. Le chèque original part avec le bénéficiaire." },
-    { key: "mention", title: "« Reçu le … », nom et pièce, écrits à la main",
-      text: "Sous la photocopie, au stylo : la date, ses nom et prénoms, le numéro de sa pièce, son téléphone." },
+    { key: "idcopy", title: "Photocopie de sa pièce d'identité, sur la même feuille",
+      text: "CNI ou passeport : numéro, nom et photo lisibles. Comparez-la à la pièce qu'il vous présente." },
     { key: "signature", title: "Signature du bénéficiaire, au stylo bleu",
-      text: "La signature déjà imprimée sur le chèque est celle d'ICP (le tireur) : elle ne compte pas." },
+      text: "Avec la date de remise. Les signatures reproduites par la photocopie (celle d'ICP sur le chèque, celle de la pièce d'identité) ne comptent pas." },
     { key: "clear", title: "Rien ne couvre le numéro ni le montant",
       text: "Écrire à côté ou en dessous du chèque, pas sur les chiffres." },
 ];
@@ -66,7 +68,7 @@ function freshFlow(today) {
         canAct: true,
         rules: { ai_active: false, discharge_required: true, total_display: "", count: 0, min_date: false },
         recipient: emptyRecipient(today),
-        checklist: { copy: false, mention: false, signature: false, clear: false },
+        checklist: { copy: false, idcopy: false, signature: false, clear: false },
         files: [],
         check: null,
         checking: false,
@@ -541,8 +543,8 @@ export class SecretariatChequeDesk extends Component {
         if ((r.name || "").trim().length < 3) {
             errors.push({ field: "name", text: "Nom et prénoms de la personne qui reçoit le chèque." });
         }
-        if (r.mode === "proxy" && !(r.idNumber || "").trim()) {
-            errors.push({ field: "idNumber", text: "Pour un mandataire, la pièce d'identité est exigée." });
+        if ((r.idNumber || "").replace(/[^0-9A-Za-z]/g, "").length < ID_MIN_CHARS) {
+            errors.push({ field: "idNumber", text: "Numéro de la pièce d'identité : il figure sur la décharge." });
         }
         if (!r.date) {
             errors.push({ field: "date", text: "Date de remise." });
@@ -557,9 +559,6 @@ export class SecretariatChequeDesk extends Component {
     get recipientWarnings() {
         const r = this.flow.recipient;
         const warnings = [];
-        if (r.mode === "self" && !(r.idNumber || "").trim()) {
-            warnings.push("Pièce d'identité recommandée : notez son numéro.");
-        }
         const digits = (r.phone || "").replace(/\D/g, "");
         if (r.phone && digits.length < 8) {
             warnings.push("Numéro de téléphone incomplet ?");
@@ -575,12 +574,18 @@ export class SecretariatChequeDesk extends Component {
         return error ? error.text : "";
     }
 
-    recipientNext() {
-        this.flow.submitted.recipient = true;
+    async recipientNext() {
+        const flow = this.flow;
+        flow.submitted.recipient = true;
         if (this.recipientErrors.length) {
             return;
         }
-        this.flow.step = 3;
+        flow.step = 3;
+        if (flow.check && flow.check.id) {
+            // Pièce corrigée après le contrôle : la décision en tient compte.
+            flow.check = await this.call("desk_check_decision",
+                [flow.check.id, flow.chosenIds, this.idNumberValue]);
+        }
     }
 
     get idNumberValue() {
@@ -823,6 +828,7 @@ export class SecretariatChequeDesk extends Component {
             flow.check = await this.call("desk_check", [
                 flow.chosenIds,
                 flow.files.map((f) => ({ name: f.name, mimetype: f.mimetype, data: f.data })),
+                this.idNumberValue,
             ]);
             if (flow.check.decision === "reason") {
                 setTimeout(() => this.reasonRef.el && this.reasonRef.el.focus(), 0);
@@ -856,7 +862,8 @@ export class SecretariatChequeDesk extends Component {
         }
         flow.chosenIds = next;
         await this.loadRules();
-        flow.check = await this.call("desk_check_decision", [flow.check.id, flow.chosenIds]);
+        flow.check = await this.call("desk_check_decision",
+            [flow.check.id, flow.chosenIds, this.idNumberValue]);
     }
 
     async addSuggested(id) {
@@ -925,10 +932,36 @@ export class SecretariatChequeDesk extends Component {
         return { ...info, icon, mention: (check && check.receipt_mention_read) || "" };
     }
 
+    get identity() {
+        const check = this.flow.check;
+        const result = (check && check.id_result) || "unread";
+        const seen = Boolean(check && check.id_document_seen);
+        const text = {
+            match: "Conforme",
+            near: "Approchant : un caractère mal lu ?",
+            mismatch: "Différent du numéro saisi",
+            unread: seen ? "Numéro illisible sur la photocopie" : "Photocopie de la pièce absente",
+        }[result];
+        const details = [];
+        if (check && check.id_document_name) {
+            details.push(check.id_document_name);
+        }
+        if (check && check.id_document_expiry) {
+            details.push(`valable jusqu'au ${check.id_document_expiry}`);
+        }
+        return {
+            read: (check && check.recipient_id_read) || "",
+            icon: this.criterionIcon(result),
+            text,
+            details: details.join(" · "),
+        };
+    }
+
     get nameHint() {
         const check = this.flow.check;
         const typed = (this.flow.recipient.name || "").trim();
-        const read = ((check && check.recipient_name_read) || "").trim();
+        const onId = ((check && check.id_document_name) || "").trim();
+        const read = onId || ((check && check.recipient_name_read) || "").trim();
         if (!read || !typed) {
             return "";
         }
@@ -936,7 +969,11 @@ export class SecretariatChequeDesk extends Component {
             .replace(/[^A-Z ]/g, " ").split(/\s+/).filter((w) => w.length > 1);
         const a = new Set(norm(typed));
         const common = norm(read).filter((w) => a.has(w));
-        return common.length ? "" : `Nom écrit sur la décharge : « ${read} ». Vérifiez qu'il s'agit bien de la personne présente.`;
+        if (common.length) {
+            return "";
+        }
+        const where = onId ? "Nom sur la pièce d'identité" : "Nom écrit sur la décharge";
+        return `${where} : « ${read} ». Vérifiez qu'il s'agit bien de la personne présente.`;
     }
 
     get reasonLength() {

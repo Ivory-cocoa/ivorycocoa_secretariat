@@ -118,6 +118,16 @@ class SecretariatDischargeCheck(models.Model):
     ], string="Signature du bénéficiaire")
     receipt_mention_read = fields.Char(string="Mention de réception")
     recipient_name_read = fields.Char(string="Nom écrit")
+    id_document_seen = fields.Boolean(
+        string="Pièce photocopiée",
+        help="La photocopie de la pièce d'identité figure sur la décharge.")
+    id_document_kind = fields.Char(string="Type de pièce lu")
+    recipient_id_read = fields.Char(
+        string="N° de pièce lu",
+        help="Numéro lu sur la photocopie de la pièce d'identité (à défaut, "
+             "écrit à la main sur la décharge).")
+    id_document_name = fields.Char(string="Nom sur la pièce")
+    id_document_expiry = fields.Char(string="Pièce valable jusqu'au")
     result_json = fields.Text(string="Lecture brute")
     model_name = fields.Char(string="Modèle")
     input_tokens = fields.Integer()
@@ -271,6 +281,8 @@ class SecretariatDischargeCheck(models.Model):
             }))
         main_outcome = main_outcome or discharge_reader.compare(
             result, main._discharge_expected())
+        id_number, id_name, id_seen = discharge_reader.id_document_reading(result)
+        id_doc = result.get('id_document') or {}
         self.write({
             'verdict': main_outcome['verdict'],
             'reasons': "\n".join(main_outcome['reasons']),
@@ -281,6 +293,11 @@ class SecretariatDischargeCheck(models.Model):
             'signature_state': result.get('signature_state') or 'none',
             'receipt_mention_read': (result.get('receipt_mention_written') or '')[:128],
             'recipient_name_read': (result.get('recipient_name_written') or '')[:128],
+            'recipient_id_read': id_number[:64],
+            'id_document_name': id_name[:128],
+            'id_document_seen': id_seen,
+            'id_document_kind': (id_doc.get('kind') or '')[:32] if id_seen else False,
+            'id_document_expiry': (id_doc.get('expiry_date') or '')[:32] if id_seen else False,
             'result_json': json.dumps(result, ensure_ascii=False, indent=1),
             'model_name': meta.get('model'),
             'input_tokens': meta.get('input_tokens') or 0,
@@ -301,10 +318,46 @@ class SecretariatDischargeCheck(models.Model):
                 "en choisissant ces chèques.", ", ".join(missing.mapped('name'))))
         return lines
 
-    def _decision(self, deliveries, user=None):
+    def _identity(self, id_number):
+        """Pièce saisie / pièce écrite sur la décharge : dict ``result``
+        ('match' | 'near' | 'mismatch' | 'unread'), ``read``, ``message``
+        (vide si rien à signaler)."""
+        self.ensure_one()
+        read = self.recipient_id_read or ''
+        result = discharge_reader.compare_id_number(id_number, read)
+        message = ''
+        if result == 'unread' and not self.id_document_seen:
+            message = _("La photocopie de la pièce d'identité n'apparaît pas sur la "
+                        "décharge.")
+        elif result == 'unread':
+            message = _("Le numéro de la pièce d'identité est illisible sur la "
+                        "photocopie : comparez-le de vos yeux.")
+        elif result == 'mismatch':
+            message = _("Le numéro de la pièce photocopiée sur la décharge "
+                        "(%(read)s) ne correspond pas à celui saisi (%(typed)s).",
+                        read=read, typed=(id_number or '').strip())
+        return {'result': result, 'read': read, 'message': message}
+
+    def _decision(self, deliveries, user=None, id_number=None):
         """Ce que la règle permet pour confirmer ``deliveries`` avec ce
         contrôle : dict ``action`` ('confirm' | 'reason' | 'retake' |
-        'blocked' | 'skip'), ``verdict``, ``message``."""
+        'blocked' | 'skip'), ``verdict``, ``message``.
+
+        ``id_number`` : pièce d'identité saisie. Elle figure toujours sur la
+        décharge : absente ou différente, la remise reste possible mais doit
+        être justifiée (la lecture d'une écriture à la main peut se tromper).
+        ``None`` = pas encore saisie, pas confrontée."""
+        decision = self._base_decision(deliveries, user=user)
+        if id_number is None or decision['verdict'] == 'unavailable' \
+                or decision['action'] not in ('confirm', 'reason'):
+            return decision
+        identity = self._identity(id_number)
+        if identity['message']:
+            decision = dict(decision, action='reason', message="\n".join(
+                filter(None, [decision['message'], identity['message']])))
+        return decision
+
+    def _base_decision(self, deliveries, user=None):
         self.ensure_one()
         user = user or self.env.user
         modes = set(deliveries.mapped('destination_id.discharge_ai_mode'))
@@ -356,7 +409,8 @@ class SecretariatDischargeCheck(models.Model):
         if fields.Datetime.now() - self.create_date > CHECK_VALIDITY:
             raise UserError(_(
                 "La photo date de plus de 12 heures : reprenez-la pour confirmer."))
-        decision = self._decision(deliveries)
+        deliveries._check_recipient_id_number(recipient_id_number)
+        decision = self._decision(deliveries, id_number=recipient_id_number or '')
         action = decision['action']
         if action == 'retake':
             raise UserError(_("Photo à reprendre : %s", decision['message']))
@@ -385,10 +439,11 @@ class SecretariatDischargeCheck(models.Model):
     # ------------------------------------------------------------------
     # Pour l'application et l'assistant
     # ------------------------------------------------------------------
-    def _to_api(self, chosen=None):
+    def _to_api(self, chosen=None, id_number=None):
         self.ensure_one()
         chosen = chosen or self.delivery_id
-        decision = self._decision(chosen) if chosen else {}
+        decision = self._decision(chosen, id_number=id_number) if chosen else {}
+        identity = self._identity(id_number) if id_number is not None else {}
         return {
             'id': self.id,
             'verdict': self.verdict,
@@ -401,6 +456,11 @@ class SecretariatDischargeCheck(models.Model):
                 'handwritten' if self.signature_present else 'none'),
             'receipt_mention_read': self.receipt_mention_read or '',
             'recipient_name_read': self.recipient_name_read or '',
+            'recipient_id_read': self.recipient_id_read or '',
+            'id_document_seen': self.id_document_seen,
+            'id_document_name': self.id_document_name or '',
+            'id_document_expiry': self.id_document_expiry or '',
+            'id_result': identity.get('result') or '',
             'error': self.error_message or '',
             'duration_s': self.duration_s,
             'created_at': fields.Datetime.to_string(self.create_date) + 'Z',

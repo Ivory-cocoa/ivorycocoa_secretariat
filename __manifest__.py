@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.3.0',
+    'version': '17.0.4.4.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -90,6 +90,13 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
   dire qui le reçoit, joindre la décharge (glisser-déposer, Ctrl+V), la
   faire contrôler par l'IA avec la comparaison « attendu / lu », confirmer.
   Mêmes règles que l'application mobile ; récapitulatif toujours visible.
+* **Pièce d'identité exigée à chaque remise** : la décharge porte la
+  photocopie du chèque ET celle de la pièce d'identité du fournisseur. Le
+  numéro saisi par la secrétaire est confronté à celui que l'IA lit sur la
+  photocopie de la pièce (nom et date d'expiration affichés) ; pièce
+  absente, illisible ou différente : la remise doit être justifiée et le
+  Responsable du secrétariat en est averti. La signature imprimée sur la
+  pièce, reproduite par la photocopie, ne compte pas comme signature.
 * **Tableau de bord** de la remise, recherche des chèques et des décharges
   (aperçu en un clic), analyse des délais.
 * **Relances** : délais d'alerte et critique par destination ; chaque matin,

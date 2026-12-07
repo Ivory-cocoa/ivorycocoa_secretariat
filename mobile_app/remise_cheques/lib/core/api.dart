@@ -188,11 +188,14 @@ class ApiClient {
     required List<int> deliveryIds,
     required List<Uint8List> photos,
     required String clientUuid,
+    String idNumber = '',
   }) async {
     final request = http.MultipartRequest('POST', _uri('/discharge-checks'))
       ..headers.addAll(_headers)
       ..fields['delivery_ids'] = deliveryIds.join(',')
       ..fields['client_uuid'] = clientUuid;
+    // Pièce saisie : confrontée à celle écrite sur la décharge.
+    if (idNumber.isNotEmpty) request.fields['recipient_id_number'] = idNumber;
     for (var i = 0; i < photos.length; i++) {
       request.files.add(
         http.MultipartFile.fromBytes(
@@ -210,9 +213,14 @@ class ApiClient {
     return DischargeCheck.fromJson(data as Map<String, dynamic>);
   }
 
-  Future<DischargeCheck> check(int id, List<int> deliveryIds) async {
+  Future<DischargeCheck> check(
+    int id,
+    List<int> deliveryIds, {
+    String idNumber = '',
+  }) async {
     final data = await get('/discharge-checks/$id', {
       'delivery_ids': deliveryIds.join(','),
+      if (idNumber.isNotEmpty) 'recipient_id_number': idNumber,
     });
     return DischargeCheck.fromJson(data as Map<String, dynamic>);
   }

@@ -112,7 +112,11 @@ class _DeliverFlowState extends State<DeliverFlow> {
     if (draft.checkId != null) {
       setState(() => _busy = true);
       try {
-        final check = await api.check(draft.checkId!, draft.deliveryIds);
+        final check = await api.check(
+          draft.checkId!,
+          draft.deliveryIds,
+          idNumber: draft.recipient.idNumber,
+        );
         setState(() {
           _check = check;
           _step = _Step.result;
@@ -183,6 +187,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
         deliveryIds: _ids,
         photos: photos,
         clientUuid: _uuid,
+        idNumber: _recipient.idNumber,
       );
       if (!mounted) return;
       if (widget.draft != null) {
@@ -216,7 +221,9 @@ class _DeliverFlowState extends State<DeliverFlow> {
     final check = _check;
     if (check == null) return;
     try {
-      final updated = await AppScope.of(context).api.check(check.id, _ids);
+      final updated = await AppScope.of(
+        context,
+      ).api.check(check.id, _ids, idNumber: _recipient.idNumber);
       if (mounted) setState(() => _check = updated);
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -426,11 +433,16 @@ class _DeliverFlowState extends State<DeliverFlow> {
                   textCapitalization: TextCapitalization.characters,
                   textInputAction: TextInputAction.next,
                   decoration: const InputDecoration(
-                    labelText: 'N° de pièce d’identité',
+                    labelText: 'N° de pièce d’identité *',
                     helperText:
-                        'CNI, passeport ou carte professionnelle (recommandé)',
+                        'Tapez-le sur la pièce qu’il présente : il est comparé à la photocopie',
                     prefixIcon: Icon(Icons.badge_outlined),
                   ),
+                  validator: (v) =>
+                      (v ?? '').replaceAll(RegExp(r'[^0-9A-Za-z]'), '').length <
+                          5
+                      ? 'Indiquez le numéro de sa pièce d’identité.'
+                      : null,
                 ),
                 const SizedBox(height: 14),
                 TextFormField(
@@ -673,7 +685,8 @@ class _DeliverFlowState extends State<DeliverFlow> {
             const SizedBox(height: 8),
             Text(
               'Elle vérifie que la photocopie du chèque n° ${_d.checkNumber} '
-              'figure sur la décharge, et qu’elle est signée.',
+              'et celle de sa pièce d’identité figurent sur la décharge, et '
+              'qu’elle est signée.',
               textAlign: TextAlign.center,
               style: TextStyle(color: context.colors.onSurfaceVariant),
             ),
@@ -895,7 +908,7 @@ class _Tips extends StatelessWidget {
     const tips = [
       (
         Icons.content_copy,
-        'La décharge : la photocopie du chèque (ou le formulaire Odoo avec la photocopie).',
+        'La décharge : la photocopie du chèque et celle de sa pièce d’identité, sur la même feuille.',
       ),
       (
         Icons.draw_outlined,

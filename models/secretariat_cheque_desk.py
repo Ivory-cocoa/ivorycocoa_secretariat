@@ -250,8 +250,8 @@ class SecretariatChequeDesk(models.AbstractModel):
         return decoded
 
     @api.model
-    def _check_payload(self, check, deliveries):
-        data = check._to_api(deliveries)
+    def _check_payload(self, check, deliveries, id_number=None):
+        data = check._to_api(deliveries, id_number)
         verdicts = dict(VERDICT_SELECTION)
         criteria = dict(CRITERION_SELECTION)
         by_id = {line.delivery_id.id: line for line in check.line_ids}
@@ -294,8 +294,9 @@ class SecretariatChequeDesk(models.AbstractModel):
         return data
 
     @api.model
-    def desk_check(self, delivery_ids, files):
-        """Lit la décharge par l'IA et la confronte aux chèques choisis."""
+    def desk_check(self, delivery_ids, files, id_number=None):
+        """Lit la décharge par l'IA et la confronte aux chèques choisis, et
+        à la pièce d'identité saisie (``id_number``)."""
         self._check_desk_access()
         deliveries = self._deliveries(delivery_ids)
         decoded = self._decode_files(files)
@@ -311,16 +312,16 @@ class SecretariatChequeDesk(models.AbstractModel):
             raise UserError(_("Trop de contrôles en une heure : patientez un peu, ou "
                               "voyez le Responsable du secrétariat."))
         check = Check._create_and_run(deliveries, decoded, channel='web')
-        return self._check_payload(check, deliveries)
+        return self._check_payload(check, deliveries, id_number)
 
     @api.model
-    def desk_check_decision(self, check_id, delivery_ids):
+    def desk_check_decision(self, check_id, delivery_ids, id_number=None):
         """Décision recalculée quand la secrétaire ajoute un chèque reconnu
-        sur la même décharge."""
+        sur la même décharge, ou corrige la pièce d'identité."""
         self._check_desk_access()
         check = self._own_check(check_id)
         deliveries = self._deliveries(delivery_ids)
-        return self._check_payload(check, deliveries)
+        return self._check_payload(check, deliveries, id_number)
 
     @api.model
     def _own_check(self, check_id):

@@ -103,6 +103,26 @@ class SecretariatChequeDestination(models.Model):
              "depuis son émission : une activité est créée pour chaque "
              "secrétaire.",
     )
+    discharge_ai_mode = fields.Selection(
+        [
+            ('block', "Bloquant"),
+            ('warn', "Avertissement"),
+            ('off', "Désactivé"),
+        ],
+        string="Contrôle de la décharge par l'IA",
+        default='block',
+        required=True,
+        tracking=True,
+        help="Avant de confirmer une remise, l'IA lit la photo de la décharge "
+             "et vérifie qu'elle porte la photocopie du chèque (numéro, "
+             "montant, bénéficiaire) et une signature.\n"
+             "Bloquant : une décharge sans photocopie, ou celle d'un autre "
+             "chèque, est refusée (le Responsable peut passer outre, motif à "
+             "l'appui) ; un doute exige une justification.\n"
+             "Avertissement : tout écart exige seulement une justification.\n"
+             "Toute remise confirmée sans décharge conforme est signalée au "
+             "Responsable.",
+    )
     notify_daily = fields.Boolean(
         string="Récapitulatif quotidien",
         default=True,

@@ -1,0 +1,526 @@
+# -*- coding: utf-8 -*-
+"""API REST de l'application mobile « Remise des chèques ».
+
+Préfixe ``/api/secretariat/v1``. Authentification : ``Authorization: Bearer
+<jeton>`` (obtenu par code e-mail). Après authentification, tout se fait
+AVEC LES DROITS de la secrétaire (``request.update_env``) : les règles
+d'accès d'Odoo limitent d'elles-mêmes ce qu'elle voit à ses destinations, et
+les contrôles métier sont ceux de l'écran Odoo (mêmes méthodes).
+
+Réponses : ``{"ok": true, "data": …}`` ou ``{"ok": false, "error":
+{"code", "message"}}``. Codes d'erreur stables, pour l'application :
+AUTH_REQUIRED, AUTH_INVALID, AUTH_FAILED, ACCESS_DENIED, NOT_FOUND,
+VALIDATION, BUSINESS, TOO_MANY, OTP_TOO_SOON, OTP_SEND_FAILED, INTERNAL.
+"""
+
+import base64
+import json
+import logging
+from functools import wraps
+
+from odoo import _, fields, http
+from odoo.exceptions import AccessDenied, AccessError, MissingError, UserError, ValidationError
+from odoo.http import Response, request
+
+from ..models import discharge_reader
+
+_logger = logging.getLogger(__name__)
+
+PREFIX = '/api/secretariat/v1'
+API_VERSION = '1.0'
+CHEQUE_GROUP = 'ivorycocoa_secretariat.group_secretariat_cheque'
+MANAGER_GROUP = 'ivorycocoa_secretariat.group_secretariat_manager'
+PARAM_MIN_VERSION = 'ivorycocoa_secretariat.mobile_min_version'
+
+# (appels, fenêtre s, blocage s)
+RL_OTP_REQUEST_IP = (30, 3600, 600)
+RL_OTP_REQUEST_LOGIN = (5, 300, 300)
+RL_OTP_VERIFY_IP = (60, 300, 300)
+RL_OTP_VERIFY_LOGIN = (10, 300, 300)
+RL_CHECK_USER = (30, 3600, 900)       # lectures par l'IA (coût) par heure
+
+MAX_PHOTO_BYTES = 12 * 1024 * 1024
+PAGE_MAX = 100
+
+
+# ---------------------------------------------------------------------------
+# Réponses
+# ---------------------------------------------------------------------------
+def _json(payload, status=200):
+    return Response(json.dumps(payload, default=str, ensure_ascii=False),
+                    status=status,
+                    headers={'Content-Type': 'application/json; charset=utf-8',
+                             'Cache-Control': 'no-store'})
+
+
+def ok(data=None, message=None):
+    payload = {'ok': True, 'api_version': API_VERSION, 'data': data}
+    if message:
+        payload['message'] = message
+    return _json(payload)
+
+
+def fail(code, message, status=400, data=None):
+    payload = {'ok': False, 'api_version': API_VERSION,
+               'error': {'code': code, 'message': message}}
+    if data is not None:
+        payload['data'] = data
+    return _json(payload, status)
+
+
+def _client_ip():
+    forwarded = request.httprequest.headers.get('X-Forwarded-For', '')
+    return forwarded.split(',')[0].strip() or request.httprequest.remote_addr or ''
+
+
+def _body():
+    try:
+        raw = request.httprequest.get_data(as_text=True)
+        data = json.loads(raw) if raw else {}
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _limited(key, quota):
+    return request.env['secretariat.mobile.rate.limit'].sudo()._hit(key, *quota)
+
+
+def endpoint(auth=True):
+    """Gestion commune : préflight CORS, authentification, erreurs."""
+    def decorator(func):
+        @wraps(func)
+        def wrapper(self, *args, **kwargs):
+            if request.httprequest.method == 'OPTIONS':
+                return Response(status=200)
+            try:
+                if auth:
+                    header = request.httprequest.headers.get('Authorization', '')
+                    if not header.startswith('Bearer '):
+                        return fail('AUTH_REQUIRED', _("Connexion requise."), 401)
+                    user = request.env['secretariat.mobile.token'].sudo()._authenticate(
+                        header[7:].strip())
+                    if not user:
+                        return fail('AUTH_INVALID', _("Session expirée : reconnectez-vous."), 401)
+                    if not _can_use_app(user):
+                        return fail('ACCESS_DENIED', _(
+                            "La remise des chèques ne vous est pas ouverte. "
+                            "Voyez le Responsable du secrétariat."), 403)
+                    request.update_env(user=user.id)
+                    kwargs['user'] = request.env.user
+                return func(self, *args, **kwargs)
+            except (AccessError, AccessDenied) as exc:
+                request.env.cr.rollback()
+                _logger.info("API secrétariat, accès refusé : %s", exc)
+                return fail('ACCESS_DENIED', _("Accès refusé."), 403)
+            except MissingError:
+                request.env.cr.rollback()
+                return fail('NOT_FOUND', _("Introuvable (supprimé ?)."), 404)
+            except (UserError, ValidationError) as exc:
+                request.env.cr.rollback()
+                return fail('BUSINESS', str(exc.args[0] if exc.args else exc), 409)
+            except Exception:  # noqa: BLE001
+                request.env.cr.rollback()
+                _logger.exception("API secrétariat : erreur interne")
+                return fail('INTERNAL', _("Erreur interne du serveur."), 500)
+        return wrapper
+    return decorator
+
+
+def _can_use_app(user):
+    return user.has_group(CHEQUE_GROUP) or user.has_group(MANAGER_GROUP)
+
+
+def _route(path, methods):
+    return http.route(PREFIX + path, type='http', auth='none', methods=methods + ['OPTIONS'],
+                      csrf=False, cors='*', save_session=False)
+
+
+def _dt(value):
+    return fields.Datetime.to_string(value) + 'Z' if value else None
+
+
+def _d(value):
+    return fields.Date.to_string(value) if value else None
+
+
+def _ids(value):
+    if isinstance(value, list):
+        items = value
+    else:
+        items = str(value or '').split(',')
+    result = []
+    for item in items:
+        try:
+            result.append(int(item))
+        except (TypeError, ValueError):
+            continue
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Sérialisation
+# ---------------------------------------------------------------------------
+def delivery_to_api(delivery):
+    labels = dict(delivery._fields['discharge_ai_state'].selection)
+    alert_labels = dict(delivery._fields['alert_level'].selection)
+    state_labels = dict(delivery._fields['state'].selection)
+    currency = delivery.currency_id
+    return {
+        'id': delivery.id,
+        'name': delivery.name,
+        'check_number': delivery.check_number or '',
+        'beneficiary': delivery.beneficiary or '',
+        'partner_id': delivery.partner_id.id or None,
+        'partner_name': delivery.partner_id.display_name or '',
+        'amount': delivery.amount,
+        'currency': currency.name or '',
+        'currency_symbol': currency.symbol or currency.name or '',
+        'currency_digits': currency.decimal_places,
+        'bank': delivery.bank_id.bank_acronym or delivery.bank_id.name or '',
+        'check_date': _d(delivery.check_date),
+        'emission_date': _d(delivery.emission_date),
+        'memo': delivery.memo or '',
+        'payment_request_ref': delivery.payment_request_ref or '',
+        'destination_id': delivery.destination_id.id,
+        'destination_name': delivery.destination_id.name,
+        'tracking_required': delivery.tracking_required,
+        'ai_mode': delivery.destination_id.discharge_ai_mode,
+        'state': delivery.state,
+        'state_label': state_labels.get(delivery.state, ''),
+        'alert_level': delivery.alert_level,
+        'alert_label': alert_labels.get(delivery.alert_level, ''),
+        'age_days': delivery.age_days,
+        'received_date': _dt(delivery.received_date),
+        'received_by': delivery.received_by_id.name or '',
+        'delivered_date': _d(delivery.delivered_date),
+        'delivered_by': delivery.delivered_by_id.name or '',
+        'recipient_name': delivery.recipient_name or '',
+        'recipient_id_number': delivery.recipient_id_number or '',
+        'recipient_phone': delivery.recipient_phone or '',
+        'has_discharge': delivery.has_discharge,
+        'discharge_ids': delivery.discharge_attachment_ids.ids,
+        'discharge_ai_state': delivery.discharge_ai_state,
+        'discharge_ai_label': labels.get(delivery.discharge_ai_state, ''),
+        'discharge_ai_summary': delivery.sudo().discharge_ai_summary or '',
+        'discharge_ai_reason': delivery.discharge_ai_reason or '',
+        'confirm_channel': delivery.confirm_channel or '',
+        'note': delivery.note or '',
+    }
+
+
+class SecretariatMobileApi(http.Controller):
+
+    # ------------------------------------------------------------------
+    # Connexion
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _find_user(login):
+        login = (login or '').strip()
+        if not login or len(login) > 128:
+            return False
+        Users = request.env['res.users'].sudo()
+        user = Users.search([('login', '=ilike', login)], limit=1) or Users.search(
+            [('email', '=ilike', login)], limit=1)
+        if not user or not user.active or user.share or not _can_use_app(user):
+            return False
+        if not (user.email or '@' in (user.login or '')):
+            return False
+        return user
+
+    @_route('/auth/request-otp', ['POST'])
+    @endpoint(auth=False)
+    def request_otp(self, **kw):
+        """Envoie un code par e-mail. Réponse identique que le compte existe
+        ou non (pas d'énumération des identifiants)."""
+        login = (_body().get('login') or '').strip()
+        if not login:
+            return fail('VALIDATION', _("Saisissez votre identifiant ou votre e-mail."))
+        ip = _client_ip()
+        if _limited('otpreq:ip:%s' % ip, RL_OTP_REQUEST_IP) or _limited(
+                'otpreq:login:%s' % login.lower(), RL_OTP_REQUEST_LOGIN):
+            return fail('TOO_MANY', _("Trop de demandes : réessayez dans quelques minutes."), 429)
+        generic = ok({'resend_after': request.env['secretariat.mobile.otp'].RESEND_SECONDS},
+                     message=_("Si ce compte a accès à l'application, un code vient "
+                               "d'être envoyé par e-mail."))
+        user = self._find_user(login)
+        if not user:
+            _logger.info("Code demandé pour un compte inconnu ou sans accès (%s)", login)
+            return generic
+        otp = request.env['secretariat.mobile.otp'].sudo()._for_user(user)
+        if not otp._can_resend():
+            return fail('OTP_TOO_SOON', _("Un code vient d'être envoyé : patientez un instant."), 429)
+        try:
+            otp._send()
+        except Exception as exc:  # noqa: BLE001
+            _logger.warning("Code de connexion non envoyé à %s : %s", user.login, exc)
+            return fail('OTP_SEND_FAILED', _("L'e-mail n'a pas pu partir : réessayez."), 502)
+        return generic
+
+    @_route('/auth/verify-otp', ['POST'])
+    @endpoint(auth=False)
+    def verify_otp(self, **kw):
+        data = _body()
+        login = (data.get('login') or '').strip()
+        code = (data.get('otp') or '').strip()
+        if not login or not code:
+            return fail('VALIDATION', _("Identifiant et code requis."))
+        ip = _client_ip()
+        if _limited('otpver:ip:%s' % ip, RL_OTP_VERIFY_IP) or _limited(
+                'otpver:login:%s' % login.lower(), RL_OTP_VERIFY_LOGIN):
+            return fail('TOO_MANY', _("Trop de tentatives : réessayez dans quelques minutes."), 429)
+        user = self._find_user(login)
+        otp = user and request.env['secretariat.mobile.otp'].sudo().search(
+            [('user_id', '=', user.id)], limit=1)
+        if not otp or not otp._verify(code):
+            return fail('AUTH_FAILED', _("Code invalide ou expiré."), 401)
+        token, record = request.env['secretariat.mobile.token'].sudo()._issue(
+            user,
+            device_info=request.httprequest.headers.get('User-Agent', ''),
+            install_id=data.get('install_id') or '',
+            app_version=data.get('app_version') or '',
+            ip=ip)
+        return ok({
+            'token': token,
+            'expires_at': _dt(record.expires_at),
+            'user': self._user_info(user),
+        })
+
+    @_route('/auth/logout', ['POST'])
+    @endpoint(auth=False)
+    def logout(self, **kw):
+        header = request.httprequest.headers.get('Authorization', '')
+        if header.startswith('Bearer '):
+            request.env['secretariat.mobile.token'].sudo()._revoke(header[7:].strip())
+        return ok()
+
+    # ------------------------------------------------------------------
+    # Profil et tableau de bord
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _user_info(user):
+        return {
+            'id': user.id,
+            'name': user.name,
+            'login': user.login,
+            'email': user.email or '',
+            'is_manager': user.has_group(MANAGER_GROUP),
+        }
+
+    @_route('/me', ['GET'])
+    @endpoint()
+    def me(self, user=None, **kw):
+        env = request.env
+        Delivery = env['secretariat.cheque.delivery']
+        Destination = env['secretariat.cheque.destination']
+        if user.has_group(MANAGER_GROUP):
+            destinations = Destination.search([])
+        else:
+            destinations = Destination.search([('user_ids', 'in', user.ids)])
+        result = []
+        for destination in destinations:
+            base = [('destination_id', '=', destination.id), ('state', '=', 'to_deliver')]
+            result.append({
+                'id': destination.id,
+                'name': destination.name,
+                'tracking_required': destination.tracking_required,
+                'ai_mode': destination.discharge_ai_mode,
+                'alert_days': destination.alert_days,
+                'critical_days': destination.critical_days,
+                'note': destination.note or '',
+                'to_deliver': Delivery.search_count(base),
+                'not_received': Delivery.search_count(base + [('received_date', '=', False)]),
+                'overdue': Delivery.search_count(base + [('alert_level', 'in', ('alert', 'critical'))]),
+                'critical': Delivery.search_count(base + [('alert_level', '=', 'critical')]),
+            })
+        today = fields.Date.context_today(Delivery)
+        delivered_today = Delivery.search_count([
+            ('state', '=', 'delivered'), ('delivered_date', '=', today),
+            ('destination_id', 'in', destinations.ids)])
+        to_review = Delivery.search_count([
+            ('state', '=', 'delivered'), ('destination_id', 'in', destinations.ids),
+            ('discharge_ai_state', 'in', ('review', 'alert'))])
+        params = env['ir.config_parameter'].sudo()
+        return ok({
+            'user': self._user_info(user),
+            'company': user.company_id.name,
+            'destinations': result,
+            'delivered_today': delivered_today,
+            'to_review': to_review,
+            'ai_configured': bool(discharge_reader.get_config(env)[0]),
+            'min_app_version': params.get_param(PARAM_MIN_VERSION) or '',
+            'server_time': _dt(fields.Datetime.now()),
+        })
+
+    # ------------------------------------------------------------------
+    # Chèques
+    # ------------------------------------------------------------------
+    @_route('/deliveries', ['GET'])
+    @endpoint()
+    def deliveries(self, user=None, scope='to_deliver', q='', destination_id=None,
+                   limit=50, offset=0, **kw):
+        domain = []
+        if scope == 'to_deliver':
+            domain.append(('state', '=', 'to_deliver'))
+            order = 'emission_date asc, id asc'
+        elif scope == 'delivered':
+            domain.append(('state', '=', 'delivered'))
+            order = 'delivered_date desc, delivery_recorded_on desc, id desc'
+        elif scope == 'to_review':
+            domain += [('state', '=', 'delivered'),
+                       ('discharge_ai_state', 'in', ('review', 'alert', 'pending'))]
+            order = 'delivered_date desc, id desc'
+        else:
+            domain.append(('state', 'in', ('to_deliver', 'delivered')))
+            order = 'emission_date desc, id desc'
+        if destination_id and str(destination_id).isdigit():
+            domain.append(('destination_id', '=', int(destination_id)))
+        q = (q or '').strip()[:80]
+        if q:
+            digits = ''.join(c for c in q if c.isdigit())
+            terms = [('check_number', 'ilike', q), ('beneficiary', 'ilike', q),
+                     ('partner_id.name', 'ilike', q), ('recipient_name', 'ilike', q),
+                     ('payment_request_ref', 'ilike', q), ('memo', 'ilike', q)]
+            if digits and digits != q:
+                terms.append(('check_number', 'ilike', digits))
+            domain += ['|'] * (len(terms) - 1) + terms
+        try:
+            limit = max(1, min(int(limit), PAGE_MAX))
+            offset = max(0, int(offset))
+        except (TypeError, ValueError):
+            return fail('VALIDATION', _("Pagination invalide."))
+        Delivery = request.env['secretariat.cheque.delivery']
+        records = Delivery.search(domain, order=order, limit=limit, offset=offset)
+        return ok({
+            'total': Delivery.search_count(domain),
+            'items': [delivery_to_api(d) for d in records],
+        })
+
+    def _delivery(self, delivery_id):
+        delivery = request.env['secretariat.cheque.delivery'].browse(int(delivery_id)).exists()
+        if not delivery:
+            raise MissingError(_("Chèque introuvable."))
+        delivery.check_access_rights('read')
+        delivery.check_access_rule('read')
+        return delivery
+
+    @_route('/deliveries/<int:delivery_id>', ['GET'])
+    @endpoint()
+    def delivery(self, delivery_id, user=None, **kw):
+        delivery = self._delivery(delivery_id)
+        data = delivery_to_api(delivery)
+        data['same_beneficiary'] = [
+            delivery_to_api(d) for d in request.env['secretariat.cheque.discharge.check']
+            ._candidates(delivery) if d != delivery]
+        return ok(data)
+
+    @_route('/deliveries/receive', ['POST'])
+    @endpoint()
+    def receive(self, user=None, **kw):
+        """Accuser réception d'un ou plusieurs chèques au secrétariat."""
+        ids = _ids(_body().get('delivery_ids'))
+        deliveries = request.env['secretariat.cheque.delivery'].browse(ids).exists()
+        if not deliveries:
+            return fail('VALIDATION', _("Aucun chèque choisi."))
+        todo = deliveries.filtered(lambda d: d.state == 'to_deliver' and not d.received_date)
+        if todo:
+            todo.action_acknowledge_receipt()
+        return ok({'items': [delivery_to_api(d) for d in deliveries]})
+
+    # ------------------------------------------------------------------
+    # Contrôle de la décharge et confirmation
+    # ------------------------------------------------------------------
+    @_route('/discharge-checks', ['POST'])
+    @endpoint()
+    def create_check(self, user=None, **kw):
+        """Photos de la décharge (multipart : ``photos``), chèques choisis
+        (``delivery_ids``) et identifiant d'envoi (``client_uuid``)."""
+        form = request.httprequest.form
+        ids = _ids(form.get('delivery_ids'))
+        client_uuid = (form.get('client_uuid') or '').strip()[:64] or None
+        deliveries = request.env['secretariat.cheque.delivery'].browse(ids).exists()
+        if not deliveries or len(deliveries) != len(set(ids)):
+            return fail('VALIDATION', _("Chèque introuvable."), 404)
+        Check = request.env['secretariat.cheque.discharge.check']
+        if client_uuid:
+            existing = Check.sudo().search([('client_uuid', '=', client_uuid)], limit=1)
+            if existing and existing.user_id == user:
+                return ok(existing.with_env(request.env)._to_api(deliveries))
+        files = []
+        for storage in request.httprequest.files.getlist('photos'):
+            raw = storage.read(MAX_PHOTO_BYTES + 1)
+            if len(raw) > MAX_PHOTO_BYTES:
+                return fail('VALIDATION', _("Photo trop lourde (12 Mo au plus)."), 413)
+            if raw:
+                files.append((storage.filename or 'decharge.jpg', raw,
+                              storage.mimetype or 'image/jpeg'))
+        if not files:
+            return fail('VALIDATION', _("Photographiez la décharge signée."))
+        if _limited('check:user:%s' % user.id, RL_CHECK_USER):
+            return fail('TOO_MANY', _("Trop de contrôles en une heure : patientez un peu."), 429)
+        check = Check._create_and_run(deliveries, files, channel='mobile',
+                                      client_uuid=client_uuid)
+        return ok(check._to_api(deliveries))
+
+    def _check(self, check_id, user):
+        check = request.env['secretariat.cheque.discharge.check'].browse(int(check_id)).exists()
+        if not check:
+            raise MissingError(_("Contrôle introuvable."))
+        if check.sudo().user_id != user and not user.has_group(MANAGER_GROUP):
+            raise AccessError(_("Contrôle d'une autre personne."))
+        return check
+
+    @_route('/discharge-checks/<int:check_id>', ['GET'])
+    @endpoint()
+    def get_check(self, check_id, user=None, delivery_ids='', **kw):
+        check = self._check(check_id, user)
+        chosen = request.env['secretariat.cheque.delivery'].browse(_ids(delivery_ids)).exists()
+        return ok(check._to_api(chosen or check.delivery_id))
+
+    @_route('/deliveries/confirm', ['POST'])
+    @endpoint()
+    def confirm(self, user=None, **kw):
+        data = _body()
+        check = self._check(data.get('check_id') or 0, user)
+        ids = _ids(data.get('delivery_ids')) or [check.delivery_id.id]
+        deliveries = request.env['secretariat.cheque.delivery'].browse(ids).exists()
+        if not deliveries:
+            return fail('VALIDATION', _("Aucun chèque choisi."))
+        # Envoi répété (réseau coupé après la confirmation) : même réponse.
+        if check.sudo().used and all(
+                d.state == 'delivered' and d.discharge_check_id == check.sudo()
+                for d in deliveries):
+            return ok({'items': [delivery_to_api(d) for d in deliveries],
+                       'repeated': True})
+        try:
+            delivered_date = fields.Date.to_date(data.get('delivered_date')) \
+                or fields.Date.context_today(deliveries)
+        except ValueError:
+            return fail('VALIDATION', _("Date de remise invalide."))
+        result = check._confirm(
+            deliveries, delivered_date,
+            data.get('recipient_name') or '',
+            recipient_id_number=data.get('recipient_id_number') or False,
+            recipient_phone=data.get('recipient_phone') or False,
+            reason=data.get('reason') or False,
+            note=(data.get('note') or '').strip() or False)
+        return ok({'items': [delivery_to_api(d) for d in deliveries], **result})
+
+    @_route('/attachments/<int:attachment_id>', ['GET'])
+    @endpoint()
+    def attachment(self, attachment_id, user=None, **kw):
+        """Décharge d'un chèque, ou photo d'un contrôle de l'utilisateur."""
+        attachment = request.env['ir.attachment'].sudo().browse(attachment_id).exists()
+        if not attachment:
+            return fail('NOT_FOUND', _("Fichier introuvable."), 404)
+        Delivery = request.env['secretariat.cheque.delivery']
+        allowed = Delivery.search_count(
+            [('discharge_attachment_ids', 'in', attachment.ids)]) > 0
+        if not allowed and attachment.res_model == 'secretariat.cheque.discharge.check':
+            allowed = bool(self._check(attachment.res_id, user))
+        if not allowed:
+            return fail('ACCESS_DENIED', _("Accès refusé."), 403)
+        return Response(attachment.raw or b'', status=200, headers={
+            'Content-Type': attachment.mimetype or 'application/octet-stream',
+            'Cache-Control': 'private, max-age=3600',
+        })

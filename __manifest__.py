@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.1.0',
+    'version': '17.0.4.2.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -152,6 +152,7 @@ Profils et fonctionnalités
         'views/secretariat_cheque_delivery_views.xml',
         'views/secretariat_cheque_dashboard_views.xml',
         'views/payment_request_check_views.xml',
+        'views/secretariat_discharge_check_views.xml',
         # Wizards
         'wizards/secretariat_fuel_import_wizard_views.xml',
         'wizards/secretariat_fuel_export_wizard_views.xml',
@@ -162,6 +163,7 @@ Profils et fonctionnalités
         'wizards/secretariat_settings_wizard_views.xml',
         'wizards/secretariat_cheque_wizards_views.xml',
         'wizards/secretariat_access_wizard_views.xml',
+        'wizards/secretariat_discharge_settings_wizard_views.xml',
         # Menus (en dernier : référencent les actions ci-dessus)
         'views/secretariat_menu_views.xml',
     ],

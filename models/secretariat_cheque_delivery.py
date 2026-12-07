@@ -18,6 +18,8 @@ n'a besoin d'aucun droit sur les demandes de paiement pour faire son travail.
 
 from datetime import timedelta
 
+from markupsafe import Markup
+
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
 from odoo.osv import expression
@@ -27,6 +29,7 @@ from odoo.tools import format_amount, format_date
 #: protégés d'une remise. Un ``with_context`` venu d'un appel RPC ne suffit
 #: pas : l'écriture exige aussi ``env.su``.
 SYNC_CONTEXT = 'secretariat_cheque_delivery_sync'
+MANAGER_GROUP = 'ivorycocoa_secretariat.group_secretariat_manager'
 
 #: Champs qu'aucune saisie directe ne peut modifier : ils ne changent que par
 #: les boutons (accuser réception, confirmer la remise, annuler la remise) ou
@@ -36,8 +39,19 @@ PROTECTED_FIELDS = {
     'received_date', 'received_by_id', 'delivered_date', 'delivered_by_id',
     'delivery_recorded_on', 'recipient_name', 'recipient_id_number',
     'recipient_phone', 'discharge_attachment_ids', 'reset_count',
-    'anomaly_notified',
+    'anomaly_notified', 'discharge_check_id', 'discharge_ai_state',
+    'discharge_ai_reason', 'discharge_ai_retries', 'discharge_reviewed_by_id',
+    'discharge_reviewed_on', 'confirm_channel',
 }
+
+DISCHARGE_AI_STATES = [
+    ('none', "Non contrôlée"),
+    ('ok', "Conforme"),
+    ('pending', "Contrôle en attente"),
+    ('review', "À vérifier"),
+    ('alert', "Non conforme"),
+    ('reviewed', "Vérifiée"),
+]
 
 ALERT_LEVELS = [
     ('none', "Sans relance"),
@@ -186,6 +200,35 @@ class SecretariatChequeDelivery(models.Model):
         search='_search_cancelled_after_delivery',
     )
     note = fields.Text(string="Observations")
+
+    # --- Contrôle de la décharge par l'IA ---------------------------------
+    confirm_channel = fields.Selection(
+        [('web', "Odoo"), ('mobile', "Application mobile")],
+        string="Confirmée depuis", readonly=True, copy=False)
+    discharge_check_ids = fields.One2many(
+        'secretariat.cheque.discharge.check', 'delivery_id',
+        string="Contrôles de la décharge")
+    discharge_check_count = fields.Integer(
+        string="Contrôles", compute='_compute_discharge_check_count')
+    discharge_check_id = fields.Many2one(
+        'secretariat.cheque.discharge.check', string="Contrôle retenu",
+        readonly=True, copy=False, ondelete='set null')
+    discharge_ai_state = fields.Selection(
+        DISCHARGE_AI_STATES, string="Contrôle IA", default='none',
+        readonly=True, copy=False, index=True, tracking=True,
+        help="Résultat du contrôle de la décharge par l'IA : la photocopie "
+             "du chèque figure-t-elle sur la décharge signée ?")
+    discharge_ai_summary = fields.Text(
+        string="Constats de l'IA", related='discharge_check_id.reasons')
+    discharge_ai_reason = fields.Text(
+        string="Justification", readonly=True, copy=False,
+        help="Pourquoi la remise a été confirmée malgré un contrôle non "
+             "conforme ou incertain.")
+    discharge_ai_retries = fields.Integer(readonly=True, copy=False)
+    discharge_reviewed_by_id = fields.Many2one(
+        'res.users', string="Vérifiée par", readonly=True, copy=False)
+    discharge_reviewed_on = fields.Datetime(
+        string="Vérifiée le", readonly=True, copy=False)
 
     # --- Relances (calculées au jour le jour) ----------------------------
     age_days = fields.Integer(
@@ -498,6 +541,7 @@ class SecretariatChequeDelivery(models.Model):
                 'delivered_date': delivered_date,
                 'delivered_by_id': self.env.user.id,
                 'delivery_recorded_on': stamp,
+                'confirm_channel': 'web',
                 'recipient_name': recipient_name,
                 'recipient_id_number': (recipient_id_number or "").strip() or False,
                 'recipient_phone': (recipient_phone or "").strip() or False,
@@ -579,6 +623,13 @@ class SecretariatChequeDelivery(models.Model):
             # La décharge reste dans l'historique (chatter), plus sur la fiche.
             'discharge_attachment_ids': [(5, 0, 0)],
             'reset_count': self.reset_count + 1,
+            'discharge_check_id': False,
+            'discharge_ai_state': 'none',
+            'discharge_ai_reason': False,
+            'discharge_ai_retries': 0,
+            'discharge_reviewed_by_id': False,
+            'discharge_reviewed_on': False,
+            'confirm_channel': False,
         })
         trusted.message_post(
             body=_("↩️ Remise annulée (%(old)s). Motif : %(reason)s",
@@ -655,6 +706,145 @@ class SecretariatChequeDelivery(models.Model):
                            amount=format_amount(self.env, delivery.amount,
                                                 delivery.currency_id)),
                     subtype_xmlid='mail.mt_note')
+
+    # ------------------------------------------------------------------
+    # Contrôle de la décharge par l'IA
+    # ------------------------------------------------------------------
+    def _compute_discharge_check_count(self):
+        data = self.env['secretariat.cheque.discharge.check'].sudo()._read_group(
+            [('delivery_id', 'in', self.ids)], ['delivery_id'], ['__count'])
+        counts = {delivery.id: count for delivery, count in data}
+        for delivery in self:
+            delivery.discharge_check_count = counts.get(delivery.id, 0)
+
+    def _discharge_expected(self):
+        """Ce que la photocopie doit porter (pour ``discharge_reader.compare``)."""
+        self.ensure_one()
+        return {
+            'number': self.check_number or '',
+            'amount': self.amount,
+            'rounding': self.currency_id.rounding or 1.0,
+            'payee': self.beneficiary or self.partner_id.name or '',
+        }
+
+    def _set_discharge_ai(self, check, state, reason=False):
+        """Résultat du contrôle sur les remises qu'il a servi à confirmer."""
+        channel = 'mobile' if check.channel == 'mobile' else 'web'
+        self._trusted().write({
+            'discharge_check_id': check.id,
+            'discharge_ai_state': state,
+            'discharge_ai_reason': reason or False,
+            'discharge_ai_retries': 0,
+            'confirm_channel': channel,
+        })
+        if state == 'review':
+            self._schedule_discharge_review(reason)
+
+    def _schedule_discharge_review(self, reason=False, alert=False):
+        """Activité « Décharge à vérifier » pour les Responsables."""
+        activity_type = self._activity_type('mail_activity_discharge_review')
+        root = self.env.ref('base.user_root')
+        managers = self.env.ref(MANAGER_GROUP).users.filtered(
+            lambda u: not u.share and u.active and u != root)
+        for delivery in self.sudo():
+            check = delivery.discharge_check_id
+            summary = (_("Décharge NON CONFORME : à vérifier") if alert
+                       else _("Décharge à vérifier"))
+            note = Markup("<p>%s</p>") % _(
+                "%(name)s, remis le %(date)s à %(recipient)s.",
+                name=delivery.name,
+                date=format_date(self.env, delivery.delivered_date),
+                recipient=delivery.recipient_name or "?")
+            if check.reasons:
+                note += Markup("<p><b>%s</b> %s</p>") % (_("Constats :"), check.reasons)
+            if reason:
+                note += Markup("<p><b>%s</b> %s</p>") % (_("Justification :"), reason)
+            for user in (managers[:5] or delivery.destination_id.alert_user_ids[:1]):
+                delivery.activity_schedule(
+                    activity_type_id=activity_type.id if activity_type else False,
+                    summary=summary, note=note, user_id=user.id)
+            delivery.message_post(body=note, subject=summary,
+                                  subtype_xmlid='mail.mt_note')
+
+    def action_mark_discharge_reviewed(self):
+        """Le Responsable a regardé la décharge et l'accepte."""
+        if not self.env.user.has_group(MANAGER_GROUP):
+            raise AccessError(_("Seul le Responsable du secrétariat valide une "
+                                "décharge signalée."))
+        todo = self.filtered(lambda d: d.state == 'delivered'
+                             and d.discharge_ai_state in ('review', 'alert', 'pending'))
+        if not todo:
+            raise UserError(_("Aucune de ces décharges n'attend de vérification."))
+        todo._trusted().write({
+            'discharge_ai_state': 'reviewed',
+            'discharge_reviewed_by_id': self.env.user.id,
+            'discharge_reviewed_on': fields.Datetime.now(),
+        })
+        activity_type = self._activity_type('mail_activity_discharge_review')
+        if activity_type:
+            self.env['mail.activity'].sudo().search([
+                ('res_model', '=', self._name), ('res_id', 'in', todo.ids),
+                ('activity_type_id', '=', activity_type.id)]).action_feedback(
+                    feedback=_("Décharge vérifiée par %s.", self.env.user.name))
+        for delivery in todo:
+            delivery.message_post(body=_("✅ Décharge vérifiée par %s.", self.env.user.name),
+                                  subtype_xmlid='mail.mt_note')
+        return self._notify_done(_("%d décharge(s) vérifiée(s).", len(todo)))
+
+    def action_view_discharge_checks(self):
+        self.ensure_one()
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _("Contrôles de la décharge"),
+            'res_model': 'secretariat.cheque.discharge.check',
+            'view_mode': 'tree,form',
+            'views': [(False, 'tree'), (False, 'form')],
+            'domain': [('delivery_id', '=', self.id)],
+        }
+
+    @api.model
+    def _cron_verify_pending_discharges(self, limit=20):
+        """Refait le contrôle des décharges confirmées pendant une panne de
+        l'IA. Après ``MAX_DEFERRED_RETRIES`` échecs : « à vérifier »."""
+        from .secretariat_discharge_check import MAX_DEFERRED_RETRIES
+        pending = self.sudo().search([
+            ('state', '=', 'delivered'), ('discharge_ai_state', '=', 'pending'),
+        ], order='delivered_date asc, id asc', limit=limit)
+        Check = self.env['secretariat.cheque.discharge.check'].sudo()
+        for delivery in pending:
+            files = [a for a in delivery.discharge_attachment_ids
+                     if (a.mimetype or '').startswith(('image/', 'application/pdf'))]
+            trusted = delivery._trusted()
+            if not files:
+                trusted.write({'discharge_ai_state': 'review'})
+                delivery._schedule_discharge_review(_("Décharge sans photo ni PDF à contrôler."))
+                continue
+            check = Check.create({
+                'delivery_id': delivery.id,
+                'user_id': delivery.delivered_by_id.id or self.env.user.id,
+                'channel': 'deferred',
+                'attachment_ids': [(6, 0, [a.id for a in files])],
+            })
+            check._run(delivery)
+            if check.verdict == 'unavailable':
+                retries = delivery.discharge_ai_retries + 1
+                if retries >= MAX_DEFERRED_RETRIES:
+                    trusted.write({'discharge_ai_state': 'review',
+                                   'discharge_ai_retries': retries})
+                    delivery._schedule_discharge_review(
+                        _("Le contrôle par l'IA a échoué %d fois.", retries))
+                else:
+                    trusted.write({'discharge_ai_retries': retries})
+                continue
+            state = {'match': 'ok', 'uncertain': 'review',
+                     'poor_photo': 'review'}.get(check.verdict, 'alert')
+            trusted.write({'discharge_check_id': check.id,
+                           'discharge_ai_state': state,
+                           'discharge_ai_retries': 0})
+            check.used = True
+            if state != 'ok':
+                delivery._schedule_discharge_review(alert=state == 'alert')
+        return True
 
     # ------------------------------------------------------------------
     # Activités et relances

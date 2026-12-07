@@ -197,6 +197,22 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
              "reçu le chèque. Une seule décharge peut couvrir plusieurs chèques.")
     note = fields.Text(string="Observations")
 
+    # --- Contrôle de la décharge par l'IA --------------------------------
+    check_id = fields.Many2one(
+        'secretariat.cheque.discharge.check', string="Contrôle", readonly=True)
+    check_key = fields.Char(readonly=True,
+                            help="Fichiers contrôlés : un changement relance le contrôle.")
+    ai_decision = fields.Selection(
+        [('confirm', "Conforme"), ('reason', "Justification exigée"),
+         ('retake', "Photo à reprendre"), ('blocked', "Refusée"),
+         ('skip', "Sans contrôle")], readonly=True)
+    ai_verdict = fields.Selection(related='check_id.verdict')
+    ai_message = fields.Text(readonly=True)
+    override_reason = fields.Text(
+        string="Justification",
+        help="Pourquoi vous confirmez la remise alors que le contrôle n'a pas "
+             "reconnu la décharge. Le Responsable du secrétariat en sera averti.")
+
     @api.depends('delivery_ids')
     def _compute_summary(self):
         for wizard in self:
@@ -245,12 +261,47 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
             raise UserError(_("Joignez vos propres fichiers à la décharge."))
         return files, [(a.name, a.datas, a.mimetype) for a in files]
 
+    def _reopen(self):
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _("Confirmer la remise"),
+            'res_model': self._name,
+            'res_id': self.id,
+            'view_mode': 'form',
+            'views': [(False, 'form')],
+            'target': 'new',
+        }
+
     def action_confirm(self):
         self.ensure_one()
         files, uploads = self._uploads()
-        self.delivery_ids._confirm_delivery(
-            self.delivered_date, self.recipient_name, self.recipient_id_number,
-            self.recipient_phone, uploads, note=self.note)
+        Check = self.env['secretariat.cheque.discharge.check']
+        deliveries = self.delivery_ids
+        if uploads and Check._ai_active(deliveries):
+            # Même règle que l'application mobile : la photo est d'abord lue
+            # et confrontée aux chèques.
+            key = ",".join(str(i) for i in sorted(files.ids))
+            if not self.check_id or self.check_key != key:
+                self.check_id = Check._create_and_run(
+                    deliveries, [(a.name, a.raw, a.mimetype) for a in files],
+                    channel='web')
+                self.check_key = key
+            decision = self.check_id._decision(deliveries)
+            self.ai_decision = decision['action']
+            self.ai_message = decision['message']
+            ready = decision['action'] == 'confirm' or (
+                decision['action'] == 'reason'
+                and len((self.override_reason or '').strip()) >= 10)
+            if not ready:
+                return self._reopen()
+            self.check_id._confirm(
+                deliveries, self.delivered_date, self.recipient_name,
+                self.recipient_id_number, self.recipient_phone,
+                reason=self.override_reason, note=self.note)
+        else:
+            deliveries._confirm_delivery(
+                self.delivered_date, self.recipient_name, self.recipient_id_number,
+                self.recipient_phone, uploads, note=self.note)
         # Les copies sont rattachées aux remises : les dépôts temporaires
         # de l'assistant n'ont plus d'usage.
         files.unlink()

@@ -1,0 +1,353 @@
+/// Données échangées avec le serveur.
+library;
+
+String _s(dynamic v) => v == null || v == false ? '' : '$v';
+int _i(dynamic v) => v is int ? v : (v is num ? v.toInt() : 0);
+double _d(dynamic v) => v is num ? v.toDouble() : 0.0;
+bool _b(dynamic v) => v == true;
+DateTime? _date(dynamic v) =>
+    v is String && v.isNotEmpty ? DateTime.tryParse(v)?.toLocal() : null;
+
+class AppUser {
+  AppUser({
+    required this.id,
+    required this.name,
+    required this.login,
+    required this.email,
+    required this.isManager,
+  });
+
+  factory AppUser.fromJson(Map<String, dynamic> j) => AppUser(
+    id: _i(j['id']),
+    name: _s(j['name']),
+    login: _s(j['login']),
+    email: _s(j['email']),
+    isManager: _b(j['is_manager']),
+  );
+
+  final int id;
+  final String name;
+  final String login;
+  final String email;
+  final bool isManager;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'login': login,
+    'email': email,
+    'is_manager': isManager,
+  };
+}
+
+class Destination {
+  Destination.fromJson(Map<String, dynamic> j)
+    : id = _i(j['id']),
+      name = _s(j['name']),
+      trackingRequired = _b(j['tracking_required']),
+      aiMode = _s(j['ai_mode']),
+      note = _s(j['note']),
+      toDeliver = _i(j['to_deliver']),
+      notReceived = _i(j['not_received']),
+      overdue = _i(j['overdue']),
+      critical = _i(j['critical']);
+
+  final int id;
+  final String name;
+  final bool trackingRequired;
+  final String aiMode;
+  final String note;
+  final int toDeliver;
+  final int notReceived;
+  final int overdue;
+  final int critical;
+}
+
+class Me {
+  Me.fromJson(Map<String, dynamic> j)
+    : user = AppUser.fromJson(j['user'] as Map<String, dynamic>),
+      company = _s(j['company']),
+      destinations = [
+        for (final d in (j['destinations'] as List? ?? const []))
+          Destination.fromJson(d as Map<String, dynamic>),
+      ],
+      deliveredToday = _i(j['delivered_today']),
+      toReview = _i(j['to_review']),
+      aiConfigured = _b(j['ai_configured']),
+      minAppVersion = _s(j['min_app_version']);
+
+  final AppUser user;
+  final String company;
+  final List<Destination> destinations;
+  final int deliveredToday;
+  final int toReview;
+  final bool aiConfigured;
+  final String minAppVersion;
+
+  int get toDeliver => destinations.fold(0, (s, d) => s + d.toDeliver);
+  int get overdue => destinations.fold(0, (s, d) => s + d.overdue);
+  int get critical => destinations.fold(0, (s, d) => s + d.critical);
+}
+
+class Delivery {
+  Delivery.fromJson(Map<String, dynamic> j)
+    : id = _i(j['id']),
+      name = _s(j['name']),
+      checkNumber = _s(j['check_number']),
+      beneficiary = _s(j['beneficiary']),
+      partnerName = _s(j['partner_name']),
+      amount = _d(j['amount']),
+      currency = _s(j['currency']),
+      currencySymbol = _s(j['currency_symbol']),
+      currencyDigits = _i(j['currency_digits']),
+      bank = _s(j['bank']),
+      checkDate = _date(j['check_date']),
+      emissionDate = _date(j['emission_date']),
+      memo = _s(j['memo']),
+      paymentRequestRef = _s(j['payment_request_ref']),
+      destinationId = _i(j['destination_id']),
+      destinationName = _s(j['destination_name']),
+      trackingRequired = _b(j['tracking_required']),
+      aiMode = _s(j['ai_mode']),
+      state = _s(j['state']),
+      stateLabel = _s(j['state_label']),
+      alertLevel = _s(j['alert_level']),
+      ageDays = _i(j['age_days']),
+      receivedDate = _date(j['received_date']),
+      receivedBy = _s(j['received_by']),
+      deliveredDate = _date(j['delivered_date']),
+      deliveredBy = _s(j['delivered_by']),
+      recipientName = _s(j['recipient_name']),
+      recipientIdNumber = _s(j['recipient_id_number']),
+      recipientPhone = _s(j['recipient_phone']),
+      hasDischarge = _b(j['has_discharge']),
+      dischargeIds = [
+        for (final i in (j['discharge_ids'] as List? ?? const [])) _i(i),
+      ],
+      aiState = _s(j['discharge_ai_state']),
+      aiLabel = _s(j['discharge_ai_label']),
+      aiSummary = _s(j['discharge_ai_summary']),
+      aiReason = _s(j['discharge_ai_reason']),
+      note = _s(j['note']),
+      sameBeneficiary = [
+        for (final d in (j['same_beneficiary'] as List? ?? const []))
+          Delivery.fromJson(d as Map<String, dynamic>),
+      ];
+
+  final int id;
+  final String name;
+  final String checkNumber;
+  final String beneficiary;
+  final String partnerName;
+  final double amount;
+  final String currency;
+  final String currencySymbol;
+  final int currencyDigits;
+  final String bank;
+  final DateTime? checkDate;
+  final DateTime? emissionDate;
+  final String memo;
+  final String paymentRequestRef;
+  final int destinationId;
+  final String destinationName;
+  final bool trackingRequired;
+  final String aiMode;
+  final String state;
+  final String stateLabel;
+  final String alertLevel;
+  final int ageDays;
+  final DateTime? receivedDate;
+  final String receivedBy;
+  final DateTime? deliveredDate;
+  final String deliveredBy;
+  final String recipientName;
+  final String recipientIdNumber;
+  final String recipientPhone;
+  final bool hasDischarge;
+  final List<int> dischargeIds;
+  final String aiState;
+  final String aiLabel;
+  final String aiSummary;
+  final String aiReason;
+  final String note;
+  final List<Delivery> sameBeneficiary;
+
+  bool get toDeliver => state == 'to_deliver';
+  bool get delivered => state == 'delivered';
+  bool get received => receivedDate != null;
+  bool get aiActive => aiMode != 'off';
+}
+
+class DeliveryPage {
+  DeliveryPage.fromJson(Map<String, dynamic> j)
+    : total = _i(j['total']),
+      items = [
+        for (final d in (j['items'] as List? ?? const []))
+          Delivery.fromJson(d as Map<String, dynamic>),
+      ];
+
+  final int total;
+  final List<Delivery> items;
+}
+
+/// Résultat d'un critère : numéro, montant ou bénéficiaire.
+enum Criterion {
+  match,
+  near,
+  mismatch,
+  unread;
+
+  static Criterion parse(dynamic v) => switch (v) {
+    'match' => match,
+    'near' => near,
+    'mismatch' => mismatch,
+    _ => unread,
+  };
+}
+
+class CheckLine {
+  CheckLine.fromJson(Map<String, dynamic> j)
+    : deliveryId = _i(j['delivery_id']),
+      checkNumber = _s(j['check_number']),
+      amount = _d(j['amount']),
+      verdict = _s(j['verdict']),
+      number = Criterion.parse(j['number']),
+      amountResult = Criterion.parse(j['amount_result']),
+      payee = Criterion.parse(j['payee']),
+      numberRead = _s(j['number_read']),
+      amountRead = _s(j['amount_read']),
+      payeeRead = _s(j['payee_read']),
+      reasons = _s(j['reasons']);
+
+  final int deliveryId;
+  final String checkNumber;
+  final double amount;
+  final String verdict;
+  final Criterion number;
+  final Criterion amountResult;
+  final Criterion payee;
+  final String numberRead;
+  final String amountRead;
+  final String payeeRead;
+  final String reasons;
+}
+
+/// Ce que la règle permet après la lecture de la photo.
+enum Decision {
+  /// Décharge reconnue (ou IA indisponible : contrôle refait plus tard).
+  confirm,
+
+  /// Remise possible avec une justification.
+  reason,
+
+  /// Photo à reprendre.
+  retake,
+
+  /// Refusée : pas la bonne décharge.
+  blocked,
+
+  /// Pas de contrôle (désactivé pour la destination, ou IA non configurée).
+  skip;
+
+  static Decision parse(dynamic v) => switch (v) {
+    'confirm' => confirm,
+    'reason' => reason,
+    'retake' => retake,
+    'blocked' => blocked,
+    _ => skip,
+  };
+}
+
+class DischargeCheck {
+  DischargeCheck.fromJson(Map<String, dynamic> j)
+    : id = _i(j['id']),
+      verdict = _s(j['verdict']),
+      verdictLabel = _s(j['verdict_label']),
+      decision = Decision.parse(j['decision']),
+      decisionVerdict = _s(j['decision_verdict']),
+      message = _s(j['message']),
+      signaturePresent = _b(j['signature_present']),
+      recipientNameRead = _s(j['recipient_name_read']),
+      error = _s(j['error']),
+      durationS = _d(j['duration_s']),
+      lines = [
+        for (final l in (j['lines'] as List? ?? const []))
+          CheckLine.fromJson(l as Map<String, dynamic>),
+      ],
+      suggestedDeliveryIds = [
+        for (final i in (j['suggested_delivery_ids'] as List? ?? const []))
+          _i(i),
+      ];
+
+  final int id;
+  final String verdict;
+  final String verdictLabel;
+  final Decision decision;
+  final String decisionVerdict;
+  final String message;
+  final bool signaturePresent;
+  final String recipientNameRead;
+  final String error;
+  final double durationS;
+  final List<CheckLine> lines;
+  final List<int> suggestedDeliveryIds;
+
+  bool get aiUnavailable => decisionVerdict == 'unavailable';
+
+  CheckLine? lineFor(int deliveryId) {
+    for (final l in lines) {
+      if (l.deliveryId == deliveryId) return l;
+    }
+    return null;
+  }
+}
+
+class ConfirmResult {
+  ConfirmResult.fromJson(Map<String, dynamic> j)
+    : items = [
+        for (final d in (j['items'] as List? ?? const []))
+          Delivery.fromJson(d as Map<String, dynamic>),
+      ],
+      state = _s(j['state']),
+      repeated = _b(j['repeated']);
+
+  final List<Delivery> items;
+
+  /// État du contrôle : ok, review, pending, none.
+  final String state;
+  final bool repeated;
+}
+
+/// Ce que la secrétaire saisit sur la personne qui reçoit le chèque.
+class RecipientInfo {
+  RecipientInfo({
+    required this.name,
+    required this.idNumber,
+    required this.phone,
+    required this.date,
+  });
+
+  factory RecipientInfo.fromJson(Map<String, dynamic> j) => RecipientInfo(
+    name: _s(j['name']),
+    idNumber: _s(j['id_number']),
+    phone: _s(j['phone']),
+    date: DateTime.tryParse(_s(j['date'])) ?? DateTime.now(),
+  );
+
+  final String name;
+  final String idNumber;
+  final String phone;
+  final DateTime date;
+
+  String get dateIso =>
+      '${date.year.toString().padLeft(4, '0')}-'
+      '${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'id_number': idNumber,
+    'phone': phone,
+    'date': dateIso,
+  };
+}

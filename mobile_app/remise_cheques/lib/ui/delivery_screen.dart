@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/format.dart';
 import '../core/models.dart';
+import '../core/outbox.dart';
 import 'app_scope.dart';
 import 'deliver_flow.dart';
 import 'theme.dart';
@@ -28,12 +29,36 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
   String? _error;
   bool _busy = false;
   bool _changed = false;
+  Outbox? _outbox;
 
   @override
   void initState() {
     super.initState();
     _d = widget.preview;
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final outbox = AppScope.of(context).outbox;
+    if (!identical(outbox, _outbox)) {
+      _outbox?.removeListener(_onOutbox);
+      _outbox = outbox..addListener(_onOutbox);
+    }
+  }
+
+  @override
+  void dispose() {
+    _outbox?.removeListener(_onOutbox);
+    super.dispose();
+  }
+
+  void _onOutbox() {
+    if (!mounted) return;
+    // Remise partie toute seule : la fiche change d'état.
+    if (_d != null && _outbox!.draftFor(_d!.id) == null) _load();
+    setState(() {});
   }
 
   Future<void> _load() async {
@@ -68,9 +93,13 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
 
   Future<void> _deliver() async {
     final d = _d!;
+    // Une remise de ce chèque attend déjà sur le téléphone : on la reprend
+    // (jamais deux remises du même chèque).
+    final draft = AppScope.of(context).outbox.draftFor(d.id);
     final done = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) => DeliverFlow(delivery: d, siblings: d.sameBeneficiary),
+        builder: (_) =>
+            DeliverFlow(delivery: d, siblings: d.sameBeneficiary, draft: draft),
       ),
     );
     if (done == true) {
@@ -162,7 +191,11 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
                         child: FilledButton.icon(
                           onPressed: _busy ? null : _deliver,
                           icon: const Icon(Icons.how_to_reg),
-                          label: const Text('Remettre'),
+                          label: Text(
+                            _outbox?.draftFor(d.id) != null
+                                ? 'Voir la remise en attente'
+                                : 'Remettre',
+                          ),
                         ),
                       ),
                     ],
@@ -222,6 +255,19 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
 
   List<Widget> _statusBanners(Delivery d) {
     final banners = <Widget>[];
+    final draft = _outbox?.draftFor(d.id);
+    if (d.toDeliver && draft != null) {
+      banners.add(
+        Banner2(
+          tone: Tone.warning,
+          icon: Icons.cloud_upload_outlined,
+          title: 'Remise en attente sur ce téléphone',
+          body:
+              'Remis à ${draft.recipient.name} le ${day(draft.recipient.date)}. '
+              'Elle partira dès que le réseau revient : ne remettez pas ce chèque une seconde fois.',
+        ),
+      );
+    }
     if (d.toDeliver && d.alertLevel == 'critical') {
       banners.add(
         Banner2(

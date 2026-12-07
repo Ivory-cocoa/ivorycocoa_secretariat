@@ -33,7 +33,8 @@ class PhotoReport {
     required this.contrast,
     required this.issues,
     required this.upload,
-  });
+    Uint8List? preview,
+  }) : preview = preview ?? upload;
 
   final int width;
   final int height;
@@ -48,6 +49,10 @@ class PhotoReport {
 
   /// JPEG redressé et réduit, prêt à envoyer (vide si l'image est illisible).
   final Uint8List upload;
+
+  /// Aperçu affiché à la secrétaire, même pour une photo refusée : elle voit
+  /// ce qui ne va pas (vide seulement si le fichier est illisible).
+  final Uint8List preview;
 
   bool get blocking => issues.any((i) => i.severity == Severity.blocking);
   bool get perfect => issues.isEmpty;
@@ -161,7 +166,20 @@ PhotoReport _analyze(Uint8List raw) {
   ];
 
   Uint8List upload = Uint8List(0);
-  if (!issues.any((i) => i.severity == Severity.blocking)) {
+  Uint8List? preview;
+  if (issues.any((i) => i.severity == Severity.blocking)) {
+    final shrink = 900 / longSide;
+    preview = img.encodeJpg(
+      shrink < 1
+          ? img.copyResize(
+              image,
+              width: (w * shrink).round(),
+              height: (h * shrink).round(),
+            )
+          : image,
+      quality: 80,
+    );
+  } else {
     final shrink = AppConfig.uploadMaxSide / longSide;
     final out = shrink < 1
         ? img.copyResize(
@@ -181,6 +199,7 @@ PhotoReport _analyze(Uint8List raw) {
     contrast: stats.std,
     issues: issues,
     upload: upload,
+    preview: preview,
   );
 }
 

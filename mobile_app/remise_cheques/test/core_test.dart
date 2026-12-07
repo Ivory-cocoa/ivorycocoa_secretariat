@@ -100,10 +100,10 @@ void main() {
     final soft = await analyzePhoto(document(2400, 3200, blur: 15));
     expect(soft.blocking, isFalse);
     expect(soft.issues.map((i) => i.code), contains('blur'));
-    expect(
-      (await analyzePhoto(document(2400, 3200, blur: 30))).blocking,
-      isTrue,
-    );
+    final blurred = await analyzePhoto(document(2400, 3200, blur: 30));
+    expect(blurred.blocking, isTrue);
+    expect(blurred.upload, isEmpty, reason: 'jamais envoyée');
+    expect(blurred.preview, isNotEmpty, reason: 'mais montrée');
     expect((await analyzePhoto(document(700, 900))).blocking, isTrue);
     expect(
       (await analyzePhoto(document(2400, 3200, light: 30))).blocking,
@@ -145,6 +145,32 @@ void main() {
     // Valeur inconnue (serveur plus récent) : prudence.
     expect(Decision.parse('nouveau'), Decision.skip);
     expect(Criterion.parse(null), Criterion.unread);
+  });
+
+  test('signature du bénéficiaire : seule la signature à la main compte', () {
+    DischargeCheck parse(Map<String, dynamic> j) =>
+        DischargeCheck.fromJson({'id': 1, ...j});
+    expect(
+      parse({'signature_state': 'handwritten'}).signatureState.criterion,
+      Criterion.match,
+    );
+    expect(
+      parse({'signature_state': 'unclear'}).signatureState.criterion,
+      Criterion.near,
+    );
+    expect(
+      parse({
+        'signature_state': 'copied',
+        'signature_present': false,
+      }).signatureState.criterion,
+      Criterion.mismatch,
+    );
+    // Serveur plus ancien : seulement « signature_present ».
+    expect(
+      parse({'signature_present': true}).signatureState,
+      SignatureState.handwritten,
+    );
+    expect(parse({}).signatureState, SignatureState.none);
   });
 
   test('lecture d’un chèque, champs manquants ou false (Odoo)', () {

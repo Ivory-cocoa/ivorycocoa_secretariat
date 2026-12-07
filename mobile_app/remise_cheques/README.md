@@ -2,8 +2,10 @@
 
 Application Android de la secrétaire : liste des chèques à remettre, accusé de
 réception, et **remise avec photo de la décharge signée**, contrôlée par l'IA
-(la photocopie du chèque doit figurer sur la décharge : numéro, montant,
-bénéficiaire, signature).
+(la décharge est la photocopie du chèque, signée à la main par le
+bénéficiaire ; l'IA vérifie numéro, montant, bénéficiaire et que la signature
+a bien été ajoutée au stylo — celle du tireur, reproduite par la photocopie,
+ne compte pas).
 
 - Serveur : module Odoo `ivorycocoa_secretariat`, API `/api/secretariat/v1`
   (`controllers/mobile_api.py`).

@@ -273,7 +273,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
       Draft(
         id: _uuid,
         deliveryIds: _ids,
-        label: 'chèque n° ${_d.checkNumber} — ${_d.beneficiary}',
+        label: 'Chèque n° ${_d.checkNumber} — ${_d.beneficiary}',
         recipient: _recipient,
         photos:
             photos ??
@@ -574,19 +574,19 @@ class _DeliverFlowState extends State<DeliverFlow> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (r.upload.isNotEmpty)
+            if (r.preview.isNotEmpty)
               InkWell(
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => PhotoViewer(
-                      bytes: r.upload,
+                      bytes: r.preview,
                       title: 'Page ${index + 1}',
                     ),
                   ),
                 ),
                 child: SizedBox(
                   height: 260,
-                  child: Image.memory(r.upload, fit: BoxFit.contain),
+                  child: Image.memory(r.preview, fit: BoxFit.contain),
                 ),
               ),
             Container(
@@ -722,7 +722,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
         tone: Tone.success,
         title: 'Décharge reconnue',
         body: check.message.isEmpty
-            ? 'La photocopie du chèque figure sur la décharge signée.'
+            ? 'La photocopie du chèque est signée par le bénéficiaire.'
             : check.message,
       ),
       Decision.reason => Banner2(
@@ -742,8 +742,8 @@ class _DeliverFlowState extends State<DeliverFlow> {
         tone: Tone.danger,
         title: 'Décharge refusée',
         body:
-            '${check.message}\n\nPhotographiez la décharge de CE chèque, avec '
-            'la photocopie du chèque. En cas de doute, voyez le Responsable du secrétariat.',
+            '${check.message}\n\nPhotographiez la photocopie de CE chèque, signée '
+            'par le bénéficiaire. En cas de doute, voyez le Responsable du secrétariat.',
       ),
       Decision.skip => const Banner2(
         tone: Tone.neutral,
@@ -769,7 +769,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
                   decision != Decision.skip &&
                   !check.aiUnavailable) ...[
                 const SizedBox(height: 12),
-                _Criteria(line: line, signature: check.signaturePresent),
+                _Criteria(line: line, signature: check.signatureState),
               ],
               if (suggested.isNotEmpty) ...[
                 const SizedBox(height: 16),
@@ -894,12 +894,17 @@ class _Tips extends StatelessWidget {
   Widget build(BuildContext context) {
     const tips = [
       (
-        Icons.draw_outlined,
-        'La décharge est signée par la personne qui reçoit le chèque.',
+        Icons.content_copy,
+        'La décharge : la photocopie du chèque (ou le formulaire Odoo avec la photocopie).',
       ),
       (
-        Icons.content_copy,
-        'La photocopie du chèque est visible en entier (numéro, montant, ligne du bas).',
+        Icons.draw_outlined,
+        'La personne qui reçoit le chèque signe au stylo, de préférence bleu, à côté '
+            'du chèque, avec son nom, la date et « reçu ».',
+      ),
+      (
+        Icons.visibility_outlined,
+        'Le chèque reste visible en entier : numéro, montant, ligne du bas.',
       ),
       (Icons.crop_free, 'Toute la page dans le cadre, posée à plat.'),
       (
@@ -944,11 +949,11 @@ class _Criteria extends StatelessWidget {
   const _Criteria({required this.line, required this.signature});
 
   final CheckLine line;
-  final bool signature;
+  final SignatureState signature;
 
   @override
   Widget build(BuildContext context) {
-    Widget row(String label, Criterion c, String read) {
+    Widget row(String label, Criterion c, String read, {bool seen = false}) {
       final (icon, tone) = switch (c) {
         Criterion.match => (Icons.check_circle, Tone.success),
         Criterion.near => (Icons.help, Tone.warning),
@@ -971,7 +976,9 @@ class _Criteria extends StatelessWidget {
             ),
             Expanded(
               child: Text(
-                c == Criterion.unread
+                seen
+                    ? read
+                    : c == Criterion.unread
                     ? 'illisible'
                     : (read.isEmpty ? '—' : 'lu : $read'),
                 style: TextStyle(color: context.colors.onSurfaceVariant),
@@ -990,11 +997,8 @@ class _Criteria extends StatelessWidget {
             row('Numéro', line.number, line.numberRead),
             row('Montant', line.amountResult, line.amountRead),
             row('Bénéficiaire', line.payee, line.payeeRead),
-            row(
-              'Signature',
-              signature ? Criterion.match : Criterion.unread,
-              signature ? 'présente' : '',
-            ),
+            // Pas de signature vue : c'est un constat, pas une illisibilité.
+            row('Signature', signature.criterion, signature.label, seen: true),
           ],
         ),
       ),

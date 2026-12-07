@@ -2,7 +2,12 @@
 """Lecture de la décharge signée (photo ou scan) par Claude, puis contrôle.
 
 La décharge d'un chèque porte la PHOTOCOPIE du chèque remis et la signature
-de la personne qui l'a reçu. La photo prise par la secrétaire est confiée à
+de la personne qui l'a reçu. En pratique, c'est le plus souvent la
+photocopie du chèque elle-même, que le bénéficiaire signe (nom, date,
+« reçu ») ; le formulaire imprimé par Odoo reste possible. Sur une
+photocopie, la signature du TIREUR (reproduite sur le chèque) ne doit pas
+passer pour celle du bénéficiaire : le modèle dit si la signature vue a été
+ajoutée à la main sur la feuille ou si elle fait partie de la copie. La photo prise par la secrétaire est confiée à
 un modèle de vision (API Anthropic) qui TRANSCRIT ce qu'il voit, dans un JSON
 contraint par un schéma : type de document, chaque photocopie de chèque
 (numéro, montant, bénéficiaire, ligne magnétique), signature, qualité.
@@ -51,6 +56,13 @@ API_TIMEOUT = 120.0
 DOCUMENT_KINDS = ('discharge_with_cheque_copy', 'discharge_without_cheque_copy',
                   'cheque_only', 'other')
 LEGIBILITY = ('good', 'fair', 'poor')
+#: Signature du bénéficiaire : ajoutée au stylo sur la feuille (seule
+#: valable), reproduite par la photocopie, douteuse, ou absente.
+SIGNATURE_INKS = ('handwritten_on_sheet', 'reproduced_by_copy', 'unclear', 'none')
+SIGNATURE_LOCATIONS = ('form_signature_zone', 'near_cheque_copy',
+                       'over_cheque_copy', 'none')
+#: État retenu par le serveur (``signature_state``).
+SIGNATURE_STATES = ('handwritten', 'unclear', 'copied', 'none')
 PHOTO_ISSUES = ('blurry', 'too_dark', 'glare', 'cropped', 'skewed', 'too_far',
                 'shadow', 'low_contrast')
 
@@ -97,7 +109,11 @@ SCHEMA = _obj({
         'legibility': _enum(LEGIBILITY),
     })},
     'form_references': {'type': 'array', 'items': _STR},
+    'drawer_signature_seen': {'type': 'boolean'},
     'recipient_signature_present': {'type': 'boolean'},
+    'recipient_signature_ink': _enum(SIGNATURE_INKS),
+    'recipient_signature_location': _enum(SIGNATURE_LOCATIONS),
+    'receipt_mention_written': _STR,
     'recipient_name_written': _STR,
     'recipient_id_number_written': _STR,
     'date_written': _STR,
@@ -111,29 +127,50 @@ Tu examines la photo (ou le scan) d'une DÉCHARGE DE REMISE DE CHÈQUE, chez \
 IVORY COCOA PRODUCTS (Côte d'Ivoire). Le secrétariat remet un chèque à son \
 bénéficiaire ; celui-ci signe une décharge qui doit porter la PHOTOCOPIE du \
 chèque remis. Ta transcription sert à vérifier que la décharge correspond \
-bien au chèque : transcris fidèlement ce qui est visible, sans rien deviner \
-ni corriger. Une valeur illisible ou absente vaut "" (chaîne vide).
+bien au chèque ET que le bénéficiaire l'a signée : transcris fidèlement ce \
+qui est visible, sans rien deviner ni corriger. Une valeur illisible ou \
+absente vaut "" (chaîne vide).
 
-Le document attendu :
-- Souvent un formulaire imprimé « DÉCHARGE DE REMISE DE CHÈQUE(S) » : texte \
-« Je soussigné(e) … reconnais avoir reçu … », un tableau des chèques, des \
-lignes manuscrites (nom, pièce d'identité, téléphone, « Fait à … le … »), des \
-signatures, et un ou plusieurs cadres où figure la photocopie du chèque. \
-Parfois une simple feuille : photocopie du chèque avec la mention « reçu » \
-ou « bon pour décharge », un nom, une date et une signature.
-- La photocopie d'un chèque ivoirien porte : le nom de la banque, « Payez \
+Les deux formes de décharge :
+1. LA PLUS COURANTE : la PHOTOCOPIE DU CHÈQUE, sur une feuille, que le \
+bénéficiaire a signée à la main au stylo, à côté, en dessous ou par-dessus \
+l'image du chèque, souvent avec son nom, la date, un numéro de pièce \
+d'identité ou de téléphone et une mention (« reçu », « reçu le … », « bon \
+pour décharge », « pour acquit »). Une telle feuille EST une décharge : \
+« discharge_with_cheque_copy ».
+2. Un formulaire imprimé « DÉCHARGE DE REMISE DE CHÈQUE(S) » : texte « Je \
+soussigné(e) … reconnais avoir reçu … », un tableau des chèques, des lignes \
+manuscrites (nom, pièce d'identité, téléphone, « Fait à … le … »), des \
+signatures, et un ou plusieurs cadres où figure la photocopie du chèque.
+
+La photocopie d'un chèque ivoirien porte : le nom de la banque, « Payez \
 contre ce chèque » suivi du montant en lettres, le montant en chiffres dans \
 un cadre (souvent entre # ou *), « à l'ordre de » / bénéficiaire, le lieu et \
-la date, la signature du tireur, et en bas la ligne magnétique (CMC7 : \
+la date, la SIGNATURE DU TIREUR (l'émetteur du chèque, en bas à droite du \
+chèque, souvent avec un cachet), et en bas la ligne magnétique (CMC7 : \
 groupes de chiffres séparés par des symboles). Le numéro du chèque (souvent \
 7 chiffres) est imprimé en haut du chèque ET au début de la ligne CMC7.
 
+DEUX SIGNATURES À NE PAS CONFONDRE — c'est le point le plus important :
+- la signature du TIREUR fait partie du chèque : sur une photocopie, elle \
+est reproduite comme le reste (même gris ou même noir que l'impression, \
+plate, à l'emplacement de la signature du chèque, souvent avec un cachet). \
+Elle ne prouve PAS la remise ;
+- la signature du BÉNÉFICIAIRE est ajoutée APRÈS la photocopie, à la main, \
+au stylo, directement sur la feuille : encre souvent bleue (ou noire plus \
+franche que la copie), trait vivant, parfois en surimpression du chèque, \
+souvent accompagnée d'un nom, d'une date ou de « reçu ».
+Si la seule signature visible est celle du tireur sur l'image du chèque, le \
+bénéficiaire N'A PAS signé : « recipient_signature_present » = false.
+
 Indique dans « document_kind » :
-- « discharge_with_cheque_copy » : une décharge (texte de reçu ou signature \
-de réception) qui montre au moins une photocopie de chèque ;
+- « discharge_with_cheque_copy » : une décharge qui montre au moins une \
+photocopie de chèque — formulaire avec photocopie, OU photocopie de chèque \
+portant une signature ou une mention de réception ajoutée à la main ;
 - « discharge_without_cheque_copy » : une décharge sans photocopie de chèque \
 visible (le tableau imprimé des chèques ne compte pas comme une photocopie) ;
-- « cheque_only » : seulement un chèque (original ou copie), sans décharge ;
+- « cheque_only » : un chèque (original ou photocopie) sur lequel RIEN n'a \
+été ajouté à la main pour en accuser réception ;
 - « other » : autre chose.
 
 Pour CHAQUE chèque visible en photocopie (ou en original), une entrée de \
@@ -147,23 +184,45 @@ séparateurs : « 1 250 000 », « 1.250.000 ») ;
 - « currency » : la monnaie si elle est écrite (« F CFA », « XOF »…) ;
 - « payee » : le bénéficiaire (« à l'ordre de ») ;
 - « bank » ; « cheque_date » (jj/mm/aaaa si possible) ; « place » ;
-- « is_photocopy » : true si c'est une photocopie (grise, plate), false si \
-c'est vraisemblablement le chèque original photographié ;
+- « is_photocopy » : true si c'est une photocopie (papier ordinaire, image \
+grise ou plate, sans le fond de sécurité coloré du chèque), false si c'est \
+vraisemblablement le chèque original photographié (papier de chèque \
+coloré, talon ou perforation, fond de sécurité) ;
 - « legibility » : lisibilité de CE chèque.
 Les lignes du tableau imprimé du formulaire ne sont PAS des photocopies : \
-ne les mets pas dans « cheque_copies ».
+ne les mets pas dans « cheque_copies ». Les écritures manuscrites ajoutées \
+par le bénéficiaire (nom, date, « reçu ») ne changent pas ce qu'imprime le \
+chèque : ne les confonds pas avec le bénéficiaire ou la date du chèque.
 
 Autres champs :
 - « form_references » : références imprimées par le formulaire (ex. \
-« Remise n° 123 », « Chèque 1234567 ») ;
-- « recipient_signature_present » : true si la zone de signature du \
-bénéficiaire (ou de son mandataire) porte une signature manuscrite ;
+« Remise n° 123 », « Chèque 1234567 ») ; [] pour une simple photocopie ;
+- « drawer_signature_seen » : true si la signature du tireur est visible sur \
+l'image du chèque ;
+- « recipient_signature_present » : true si le bénéficiaire (ou son \
+mandataire) a signé : signature manuscrite dans la zone de signature du \
+formulaire, ou signature ajoutée à la main sur la photocopie. Jamais pour la \
+seule signature du tireur ;
+- « recipient_signature_ink » : « handwritten_on_sheet » si cette signature \
+a manifestement été tracée au stylo sur la feuille photographiée (couleur ou \
+noirceur différente de la copie, trait d'encre) ; « reproduced_by_copy » si \
+elle a le même aspect que l'image photocopiée (elle a été photocopiée avec \
+le chèque, ce n'est donc pas une signature apposée à la remise) ; \
+« unclear » si tu ne peux pas trancher ; « none » si aucune signature du \
+bénéficiaire ;
+- « recipient_signature_location » : « form_signature_zone » (zone prévue \
+d'un formulaire), « near_cheque_copy » (à côté ou sous l'image du chèque), \
+« over_cheque_copy » (sur l'image du chèque, hors de la place de la \
+signature du tireur), « none » ;
+- « receipt_mention_written » : la mention de réception manuscrite telle \
+qu'écrite (« reçu le 05/12/2026 », « bon pour décharge »…), sinon "" ;
 - « recipient_name_written », « recipient_id_number_written », \
 « date_written » : ce que la personne a écrit à la main ;
 - « photo_issues » : défauts de la photo qui gênent la lecture ;
 - « overall_legibility » : lisibilité de l'ensemble ;
 - « comments » : une ou deux phrases sur ce qui gêne ou étonne (ratures, \
-montant en chiffres et en lettres discordants, plusieurs chèques…), sinon "".
+montant en chiffres et en lettres discordants, plusieurs chèques, \
+signature dont l'origine est douteuse…), sinon "".
 """
 
 USER_INSTRUCTION = (
@@ -298,6 +357,25 @@ def read_discharge(env, files):
     return normalize_result(result), meta
 
 
+def signature_state(result):
+    """(état, encre) de la signature du bénéficiaire.
+
+    Seule une signature tracée à la main sur la feuille prouve la remise :
+    une signature « photocopiée » (celle du tireur, ou une décharge signée
+    puis recopiée) ne compte pas, une signature douteuse est à vérifier.
+    Une lecture sans ``recipient_signature_ink`` (ancienne lecture, test)
+    garde le sens d'avant : signature vue = signature manuscrite.
+    """
+    present = bool(result.get('recipient_signature_present'))
+    ink = result.get('recipient_signature_ink')
+    if ink not in SIGNATURE_INKS:
+        ink = 'handwritten_on_sheet' if present else 'none'
+    if not present or ink == 'none':
+        return 'none', 'none'
+    return {'handwritten_on_sheet': 'handwritten', 'reproduced_by_copy': 'copied',
+            'unclear': 'unclear'}[ink], ink
+
+
 def normalize_result(result):
     """Transcription → forme sûre (types garantis, même si le modèle ou un
     test renvoie un champ manquant)."""
@@ -323,11 +401,19 @@ def normalize_result(result):
         })
     kind = result.get('document_kind')
     legibility = result.get('overall_legibility')
+    state, ink = signature_state(result)
+    location = result.get('recipient_signature_location')
+    location = location if location in SIGNATURE_LOCATIONS else 'none'
     return {
         'document_kind': kind if kind in DOCUMENT_KINDS else 'other',
         'cheque_copies': copies,
         'form_references': [text(r) for r in result.get('form_references') or [] if text(r)],
-        'recipient_signature_present': bool(result.get('recipient_signature_present')),
+        'drawer_signature_seen': bool(result.get('drawer_signature_seen')),
+        'recipient_signature_present': state == 'handwritten',
+        'signature_state': state,
+        'recipient_signature_ink': ink,
+        'recipient_signature_location': location,
+        'receipt_mention_written': text(result.get('receipt_mention_written')),
         'recipient_name_written': text(result.get('recipient_name_written')),
         'recipient_id_number_written': text(result.get('recipient_id_number_written')),
         'date_written': text(result.get('date_written')),
@@ -475,13 +561,21 @@ def compare(result, expected):
         'verdict': 'match', 'reasons': [], 'copy_index': None,
         'number': 'unread', 'amount': 'unread', 'payee': 'unread',
         'number_read': '', 'amount_read': '', 'payee_read': '',
-        'signature': bool(result.get('recipient_signature_present')),
+        'signature': False,
+        'signature_state': 'none',
     }
+    state = result.get('signature_state')
+    if state not in SIGNATURE_STATES:
+        state = signature_state(result)[0]
+    outcome['signature_state'] = state
+    outcome['signature'] = state == 'handwritten'
+    # Une photocopie portant une signature (même douteuse) est une décharge
+    # à examiner, pas « un chèque seul ».
+    signed = state in ('handwritten', 'unclear')
     kind = result.get('document_kind')
     poor = result.get('overall_legibility') == 'poor'
 
-    if kind in ('other', 'cheque_only') and not (
-            kind == 'cheque_only' and outcome['signature']):
+    if kind in ('other', 'cheque_only') and not (kind == 'cheque_only' and signed):
         outcome['verdict'] = 'poor_photo' if poor else 'not_discharge'
         outcome['reasons'].append(
             "La photo est trop floue pour reconnaître une décharge." if poor else
@@ -561,7 +655,17 @@ def compare(result, expected):
     if not outcome['signature']:
         if outcome['verdict'] == 'match':
             outcome['verdict'] = 'uncertain'
-        reasons.append("Aucune signature du bénéficiaire n'a été vue sur la décharge.")
+        if state == 'unclear':
+            reasons.append("Une signature est visible, mais rien ne montre qu'elle a "
+                           "été ajoutée à la main par le bénéficiaire : vérifiez la photo.")
+        elif state == 'copied':
+            reasons.append("La signature vue fait partie de la photocopie : elle n'a "
+                           "pas été ajoutée à la main lors de la remise.")
+        elif result.get('drawer_signature_seen'):
+            reasons.append("Seule la signature du tireur (sur le chèque) a été vue : "
+                           "le bénéficiaire n'a pas signé la photocopie.")
+        else:
+            reasons.append("Aucune signature du bénéficiaire n'a été vue sur la décharge.")
     if not copy.get('is_photocopy', True):
         if outcome['verdict'] == 'match':
             outcome['verdict'] = 'uncertain'

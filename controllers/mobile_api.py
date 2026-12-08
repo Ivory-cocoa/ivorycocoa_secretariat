@@ -19,10 +19,12 @@ import logging
 from functools import wraps
 
 from odoo import _, fields, http
+from odoo.tools import html2plaintext
 from odoo.exceptions import AccessDenied, AccessError, MissingError, UserError, ValidationError
 from odoo.tools import config
 from odoo.http import Response, request
 
+from ..hooks import MOBILE_APP_CODE
 from ..models import discharge_reader
 
 _logger = logging.getLogger(__name__)
@@ -329,8 +331,38 @@ class SecretariatMobileApi(http.Controller):
             'to_review': to_review,
             'ai_configured': bool(discharge_reader.get_config(env)[0]),
             'min_app_version': params.get_param(PARAM_MIN_VERSION) or '',
+            'update': self._update_info(user),
             'server_time': _dt(fields.Datetime.now()),
         })
+
+    @staticmethod
+    def _update_info(user):
+        """Dernière version publiée de l'application dans le catalogue
+        « Applications mobiles » (module mobile_app_distribution, facultatif),
+        pour la banderole de mise à jour : l'application la propose quand
+        ``version_code`` dépasse le sien. Lien de téléchargement signé, propre
+        à la secrétaire et valable 24 h (renouvelé à chaque lecture de /me).
+        ``None`` s'il n'y a rien à proposer."""
+        env = request.env
+        if 'mobile.app' not in env:
+            return None
+        app = env['mobile.app'].sudo().search(
+            [('code', '=', MOBILE_APP_CODE), ('active', '=', True)], limit=1)
+        version = app.latest_version_id
+        if not version or not version.apk_attachment_id:
+            return None
+        if app.group_ids and not (app.group_ids & user.sudo().groups_id):
+            return None
+        return {
+            'version': version.version or '',
+            'version_code': version.version_code or 0,
+            'url': app._build_download_url(user),
+            # Empreinte : l'application vérifie l'APK téléchargé avant de
+            # l'installer.
+            'sha256': version.sha256 or '',
+            'release_notes': html2plaintext(version.release_notes or '').strip(),
+            'file_size': version.file_size or 0,
+        }
 
     # ------------------------------------------------------------------
     # Chèques

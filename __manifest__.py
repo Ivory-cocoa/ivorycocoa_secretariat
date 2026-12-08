@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.6.0',
+    'version': '17.0.4.7.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -90,6 +90,9 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
   dire qui le reçoit, joindre la décharge (glisser-déposer, Ctrl+V), la
   faire contrôler par l'IA avec la comparaison « attendu / lu », confirmer.
   Mêmes règles que l'application mobile ; récapitulatif toujours visible.
+* **Mise à jour de l'application** : la dernière version publiée dans le
+  catalogue « Applications mobiles » (s'il est installé) est proposée par une
+  banderole ; téléchargement, contrôle de l'empreinte, puis installeur Android.
 * **Pièce d'identité exigée à chaque remise** : la décharge porte la
   photocopie du chèque ET celle de la pièce d'identité du fournisseur. Le
   numéro saisi par la secrétaire est confronté à celui que l'IA lit sur la
@@ -178,6 +181,7 @@ Profils et fonctionnalités
         'wizards/secretariat_discharge_settings_wizard_views.xml',
         # Menus (en dernier : référencent les actions ci-dessus)
         'views/secretariat_menu_views.xml',
+        'data/secretariat_mobile_app_data.xml',
     ],
     'assets': {
         'web.assets_backend': [

@@ -1,7 +1,7 @@
 name: remise_cheques
 description: "Remise des chèques — application des secrétariats ICP"
 publish_to: 'none'
-version: 1.0.4+5
+version: 1.0.5+6
 
 environment:
   sdk: ^3.9.0
@@ -25,6 +25,11 @@ dependencies:
   image_picker: ^1.1.2
   # Contrôle de netteté et compression de la photo avant envoi
   image: ^4.3.0
+  # Banderole de mise à jour (lib/core/apk_update.dart, fichier commun aux
+  # applications ICP) : empreinte de l'APK, installeur Android, navigateur.
+  crypto: ^3.0.7
+  open_filex: ^4.7.0
+  url_launcher: ^6.3.1
 
 dev_dependencies:
   flutter_test:

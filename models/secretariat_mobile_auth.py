@@ -55,6 +55,13 @@ class SecretariatMobileToken(models.Model):
     ]
 
     @api.model
+    def _ensure_mobile_app_entry(self):
+        """Appelée par data/secretariat_mobile_app_data.xml à chaque
+        installation ou mise à jour du module (voir hooks)."""
+        from ..hooks import ensure_mobile_app_entry
+        ensure_mobile_app_entry(self.env)
+
+    @api.model
     def _issue(self, user, device_info='', install_id='', app_version='', ip=''):
         """Crée un jeton et renvoie ``(jeton en clair, enregistrement)``.
         Une même installation ne garde qu'un jeton actif."""

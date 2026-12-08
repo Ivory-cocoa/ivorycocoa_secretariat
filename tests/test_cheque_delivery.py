@@ -19,10 +19,13 @@ Ce que ces tests verrouillent :
 """
 import base64
 from datetime import timedelta
+from unittest.mock import patch
 
 from odoo import fields
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tests.common import TransactionCase, tagged
+
+from odoo.addons.ivorycocoa_secretariat.wizards import secretariat_cheque_wizards as cheque_wizards
 
 PDF = base64.b64encode(b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n")
 
@@ -263,6 +266,108 @@ class TestChequeDelivery(ChequeDeliveryCommon):
         wizard._onchange_apply_all()
         wizard.action_apply()
         self.assertEqual(check.secretariat_destination_id, self.dest_abj)
+
+    # ------------------------------------------------------------------
+    # Chèques cochés (17.0.4.6.0)
+    # ------------------------------------------------------------------
+    def _wizard(self, action, user):
+        return self.env[action['res_model']].with_user(user).browse(action['res_id'])
+
+    def test_cocher_dans_la_liste_puis_affecter(self):
+        """Liste « Chèques à affecter » : les chèques cochés (bouton d'en-tête)
+        reçoivent la même destination, demande validée ou non."""
+        first = self._check(self.supplier_other)
+        second = self._check(self.supplier_other, validated=False)
+        self._print(first)
+        checks = (first | second).with_user(self.accountant)
+        wizard = self._wizard(checks.action_secretariat_set_destination(), self.accountant)
+        self.assertEqual(wizard.line_ids.check_id, first | second)
+        self.assertFalse(wizard.pick_lines, "Sélection faite dans la liste : pas de cases")
+        wizard.apply_all_id = self.dest_abj
+        wizard._onchange_apply_all()
+        wizard.action_apply()
+        self.assertEqual((first | second).secretariat_destination_id, self.dest_abj)
+        self.assertEqual(first.secretariat_delivery_ids.state, 'to_deliver')
+
+    def test_ecran_cheques_a_affecter(self):
+        """Menu, liste et bouton d'en-tête visibles du comptable."""
+        menu = self.env.ref('ivorycocoa_secretariat.menu_payment_check_assign_destination')
+        self.assertIn(self.env.ref('payment_request_validation.group_payment_requestor'),
+                      menu.groups_id)
+        action = self.env.ref('ivorycocoa_secretariat.action_payment_check_assign_destination')
+        view = self.env.ref('ivorycocoa_secretariat.payment_request_check_tree_assign_destination')
+        Check = self.env['payment.request.check'].with_user(self.accountant)
+        arch = Check.get_views([(view.id, 'list')])['views']['list']['arch']
+        self.assertIn('action_secretariat_set_destination', arch)
+        self.assertIn('secretariat_without_destination', action.context)
+        # Liste générale des chèques : le même bouton d'en-tête.
+        arch = Check.get_views([(False, 'list')])['views']['list']['arch']
+        self.assertIn('Affecter à une destination', arch)
+        # Sans rôle comptable : ni menu, ni bouton.
+        arch = Check.with_user(self.payment_user).get_views(
+            [(False, 'list')])['views']['list']['arch']
+        self.assertNotIn('Affecter à une destination', arch)
+
+    def test_cocher_les_lignes_d_une_demande(self):
+        """Assistant d'une demande : « Même destination pour tous » ne
+        remplit que les lignes cochées ; aucune cochée : toutes."""
+        check_a = self._check(self.supplier_other, validated=False)
+        request = check_a.payment_request_id
+        Check = self.env['payment.request.check'].sudo()
+        check_b, check_c = [Check.create({
+            'payment_request_id': request.id,
+            'beneficiary': self.supplier_other.name,
+            'partner_id': self.supplier_other.id,
+            'amount': 500_000.0,
+            'number_generation_method': 'manual',
+            'check_number': '%07d' % (self.next_number + 500 + i),
+        }) for i in (1, 2)]
+        request.write({'state': 'validated'})
+        wizard = self._wizard(
+            request.with_user(self.accountant).action_secretariat_cheque_destinations(),
+            self.accountant)
+        self.assertTrue(wizard.pick_lines)
+        line = {l.check_id: l for l in wizard.line_ids}
+        line[check_a].selected = True
+        line[check_b].selected = True
+        wizard.apply_all_id = self.dest_sp
+        wizard._onchange_apply_all()
+        self.assertFalse(line[check_c].destination_id)
+        (line[check_a] | line[check_b]).selected = False
+        line[check_c].selected = True
+        wizard.apply_all_id = self.dest_abj
+        wizard._onchange_apply_all()
+        wizard.action_apply()
+        self.assertEqual(check_a.secretariat_destination_id, self.dest_sp)
+        self.assertEqual(check_b.secretariat_destination_id, self.dest_sp)
+        self.assertEqual(check_c.secretariat_destination_id, self.dest_abj)
+
+        # Aucune case cochée : toutes les lignes modifiables.
+        wizard = self._wizard(
+            request.with_user(self.accountant).action_secretariat_cheque_destinations(),
+            self.accountant)
+        wizard.apply_all_id = self.dest_abj
+        wizard._onchange_apply_all()
+        self.assertEqual(wizard.line_ids.destination_id, self.dest_abj)
+
+    def test_cheque_remis_non_modifiable_meme_coche(self):
+        check = self._check()
+        self._confirm(self._print(check), self.sec_sp)
+        other = self._check(self.supplier_other)
+        wizard = self._wizard(
+            (check | other).with_user(self.accountant).action_secretariat_set_destination(),
+            self.accountant)
+        wizard.apply_all_id = self.dest_abj
+        wizard._onchange_apply_all()
+        wizard.action_apply()
+        self.assertEqual(check.secretariat_destination_id, self.dest_sp)
+        self.assertEqual(other.secretariat_destination_id, self.dest_abj)
+
+    def test_trop_de_cheques_coches(self):
+        checks = self._check(self.supplier_other) | self._check(self.supplier_other)
+        with patch.object(cheque_wizards, 'MAX_CHECKS', 1), \
+                self.assertRaisesRegex(UserError, 'trop'):
+            checks.with_user(self.accountant).action_secretariat_set_destination()
 
     def test_rattacher_les_cheques_existants(self):
         check = self._check(self.supplier_other)

@@ -49,6 +49,13 @@
         <field name="model">payment.request.check</field>
         <field name="inherit_id" ref="payment_request_validation.payment_request_check_tree_view"/>
         <field name="arch" type="xml">
+            <xpath expr="//tree" position="inside">
+                <header>
+                    <button name="action_secretariat_set_destination" type="object"
+                            string="📍 Affecter à une destination"
+                            groups="payment_request_validation.group_payment_requestor,payment_request_validation.group_payment_manager,ivorycocoa_secretariat.group_secretariat_manager"/>
+                </header>
+            </xpath>
             <xpath expr="//field[@name='partner_id']" position="after">
                 <field name="company_id" column_invisible="1"/>
                 <field name="secretariat_destination_id" optional="show"/>
@@ -105,6 +112,14 @@
                         domain="[('secretariat_delivery_state', '=', 'to_deliver')]"/>
                 <filter name="secretariat_delivered" string="Remis par le secrétariat"
                         domain="[('secretariat_delivery_state', '=', 'delivered')]"/>
+                <separator/>
+                <filter name="secretariat_without_destination" string="Sans destination"
+                        domain="[('secretariat_destination_id', '=', False)]"/>
+                <filter name="secretariat_assignable" string="Destination modifiable"
+                        domain="[('state', '!=', 'cancelled'), ('secretariat_delivery_state', '!=', 'delivered')]"
+                        help="Chèques non annulés et pas encore remis par un secrétariat."/>
+                <filter name="secretariat_recent" string="Saisis ces 60 derniers jours"
+                        domain="[('create_date', '&gt;=', (context_today() - relativedelta(days=60)).strftime('%Y-%m-%d'))]"/>
             </xpath>
             <xpath expr="//filter[@name='group_state']" position="after">
                 <filter name="group_secretariat_destination" string="Destination"
@@ -112,5 +127,73 @@
             </xpath>
         </field>
     </record>
+
+    <!-- ================================================================
+         CHÈQUES À AFFECTER (17.0.4.6.0)
+         Le comptable coche les chèques puis « 📍 Affecter à une
+         destination » : l'assistant s'ouvre avec les chèques cochés.
+         ================================================================ -->
+    <record id="payment_request_check_tree_assign_destination" model="ir.ui.view">
+        <field name="name">payment.request.check.tree.assign.destination</field>
+        <field name="model">payment.request.check</field>
+        <field name="priority">90</field>
+        <field name="arch" type="xml">
+            <tree string="Chèques à affecter" create="0" delete="0"
+                  decoration-muted="secretariat_delivery_state == 'delivered'"
+                  default_order="create_date desc, id desc">
+                <header>
+                    <button name="action_secretariat_set_destination" type="object"
+                            string="📍 Affecter à une destination" class="btn-primary"/>
+                </header>
+                <field name="company_id" column_invisible="1"/>
+                <field name="payment_request_id" string="Demande" readonly="1"/>
+                <field name="check_number" string="N° chèque"/>
+                <field name="beneficiary"/>
+                <field name="partner_id" optional="show"/>
+                <field name="amount" widget="monetary" sum="Total"/>
+                <field name="currency_id" column_invisible="1"/>
+                <field name="parent_bank_id" string="Banque" optional="show"/>
+                <field name="issue_date" optional="show"/>
+                <field name="state" widget="badge"
+                       decoration-success="state == 'ready'"
+                       decoration-info="state == 'printed'"
+                       decoration-warning="state == 'issued'"/>
+                <field name="secretariat_destination_id"
+                       decoration-danger="not secretariat_destination_id"/>
+                <field name="secretariat_delivery_state" widget="badge" optional="show"
+                       decoration-info="secretariat_delivery_state == 'to_deliver'"
+                       decoration-success="secretariat_delivery_state == 'delivered'"
+                       invisible="secretariat_delivery_state == 'none'"/>
+            </tree>
+        </field>
+    </record>
+
+    <record id="action_payment_check_assign_destination" model="ir.actions.act_window">
+        <field name="name">Chèques à affecter</field>
+        <field name="res_model">payment.request.check</field>
+        <field name="view_mode">tree,form</field>
+        <field name="view_ids" eval="[(5, 0, 0),
+            (0, 0, {'view_mode': 'tree', 'view_id': ref('payment_request_check_tree_assign_destination')}),
+            (0, 0, {'view_mode': 'form', 'view_id': ref('payment_request_validation.payment_request_check_detailed_form_view')})]"/>
+        <field name="domain">[('state', '!=', 'cancelled')]</field>
+        <field name="context">{
+            'search_default_secretariat_without_destination': 1,
+            'search_default_secretariat_assignable': 1,
+            'search_default_secretariat_recent': 1,
+            'create': False,
+        }</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">Aucun chèque à affecter</p>
+            <p>Tous les chèques récents ont une destination. Retirez le filtre
+               « Sans destination » pour changer celle d'un chèque.</p>
+        </field>
+    </record>
+
+    <menuitem id="menu_payment_check_assign_destination"
+              name="📍 À affecter (destination)"
+              parent="payment_request_validation.menu_payment_checks"
+              action="action_payment_check_assign_destination"
+              sequence="15"
+              groups="payment_request_validation.group_payment_requestor,payment_request_validation.group_payment_manager,ivorycocoa_secretariat.group_secretariat_manager"/>
 
 </odoo>

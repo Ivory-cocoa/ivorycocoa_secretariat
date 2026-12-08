@@ -1,6 +1,8 @@
 /// Données échangées avec le serveur.
 library;
 
+import 'apk_update.dart';
+
 String _s(dynamic v) => v == null || v == false ? '' : '$v';
 int _i(dynamic v) => v is int ? v : (v is num ? v.toInt() : 0);
 double _d(dynamic v) => v is num ? v.toDouble() : 0.0;
@@ -74,7 +76,8 @@ class Me {
       deliveredToday = _i(j['delivered_today']),
       toReview = _i(j['to_review']),
       aiConfigured = _b(j['ai_configured']),
-      minAppVersion = _s(j['min_app_version']);
+      minAppVersion = _s(j['min_app_version']),
+      update = ApkUpdate.fromMap(j['update']);
 
   final AppUser user;
   final String company;
@@ -83,6 +86,10 @@ class Me {
   final int toReview;
   final bool aiConfigured;
   final String minAppVersion;
+
+  /// Dernière version publiée dans Odoo (catalogue « Applications mobiles »),
+  /// ou null.
+  final ApkUpdate? update;
 
   int get toDeliver => destinations.fold(0, (s, d) => s + d.toDeliver);
   int get overdue => destinations.fold(0, (s, d) => s + d.overdue);

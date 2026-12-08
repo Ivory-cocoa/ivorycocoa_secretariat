@@ -6,6 +6,7 @@ Parcours complet par HTTP : code e-mail → jeton → chèques de SA destination
 doublon. Et les refus : jeton absent ou faux, autre destination, compte sans
 la fonctionnalité.
 """
+import hashlib
 import io
 import json
 from unittest.mock import patch
@@ -14,6 +15,7 @@ from PIL import Image
 
 from odoo.tests.common import HttpCase, tagged
 
+from ..hooks import MOBILE_APP_CODE, ensure_mobile_app_entry
 from ..models import discharge_reader as reader
 from ..models.secretariat_mobile_auth import SecretariatMobileOtp
 from .test_cheque_delivery import ChequeDeliveryCommon
@@ -165,6 +167,61 @@ class TestMobileApi(HttpCase, ChequeDeliveryCommon):
         self.sec_abj.email = self.sec_sp.email
         self.assertEqual(self._codes_sent_for(self.sec_sp.email), [])
         self.assertEqual(self._codes_sent_for('sec_san_pedro'), ['sec_san_pedro'])
+
+    # ------------------------------------------------------------------
+    # Banderole de mise à jour (catalogue « Applications mobiles »)
+    # ------------------------------------------------------------------
+    def test_mise_a_jour_sans_catalogue(self):
+        if 'mobile.app' in self.env:
+            self.skipTest("Catalogue des applications mobiles installé.")
+        self.assertFalse(ensure_mobile_app_entry(self.env))
+        me = self._get('/me', self._login(self.sec_sp)).json()['data']
+        self.assertIsNone(me['update'])
+
+    def test_mise_a_jour_proposee(self):
+        if 'mobile.app' not in self.env:
+            self.skipTest("Catalogue des applications mobiles absent.")
+        app = ensure_mobile_app_entry(self.env)
+        self.assertEqual(app.code, MOBILE_APP_CODE)
+        self.assertEqual(app.package_name, 'ci.ivorycocoa.remise_cheques')
+        self.assertTrue(app.group_ids)
+        # Idempotent, et ne touche pas une fiche existante.
+        app.name = 'Remise (renommée)'
+        self.assertEqual(ensure_mobile_app_entry(self.env), app)
+        self.assertEqual(app.name, 'Remise (renommée)')
+        self.assertEqual(self.env['mobile.app'].sudo().search_count(
+            [('code', '=', MOBILE_APP_CODE)]), 1)
+
+        token = self._login(self.sec_sp)
+        # Rien de publié : pas de banderole.
+        self.assertIsNone(self._get('/me', token).json()['data']['update'])
+
+        apk = b'PK\x03\x04' + b'apk-de-test' * 100
+        attachment = self.env['ir.attachment'].create({
+            'name': 'remise_cheques-v9.9.9.apk', 'raw': apk,
+            'mimetype': 'application/vnd.android.package-archive'})
+        Version = self.env['mobile.app.version']
+        # Un faux APK : le contrôle du manifeste est propre au catalogue.
+        with patch.object(type(Version), '_check_apk', lambda self: None):
+            Version.sudo().create({
+                'app_id': app.id, 'version': '9.9.9', 'version_code': 999,
+                'apk_attachment_id': attachment.id,
+                'release_notes': '<p>Banderole de mise à jour.</p>'})
+        update = self._get('/me', token).json()['data']['update']
+        self.assertEqual(update['version'], '9.9.9')
+        self.assertEqual(update['version_code'], 999)
+        self.assertEqual(update['sha256'], hashlib.sha256(apk).hexdigest())
+        self.assertEqual(update['file_size'], len(apk))
+        self.assertEqual(update['release_notes'], 'Banderole de mise à jour.')
+        self.assertIn('/m/%s/' % MOBILE_APP_CODE, update['url'])
+        # Le lien signé donne exactement le fichier publié.
+        path = update['url'][update['url'].index('/m/'):]
+        download = self.url_open(path)
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.content, apk)
+        # Réservée aux groupes de la fiche, quand elle en a.
+        app.group_ids = self.env.ref('base.group_system')
+        self.assertIsNone(self._get('/me', token).json()['data']['update'])
 
     def test_authentification(self):
         self.assertEqual(self._get('/me').status_code, 401)

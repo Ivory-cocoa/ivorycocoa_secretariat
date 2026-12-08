@@ -12,15 +12,65 @@ La même mise en cohérence est rejouée par la migration 17.0.3.0.0, pour les
 bases qui mettent le module à jour au lieu de l'installer.
 """
 
+import base64
 import logging
 
+from odoo.tools import file_open
+
 _logger = logging.getLogger(__name__)
+
+#: Fiche de l'application « Remise des chèques » dans le catalogue
+#: « Applications mobiles » (module mobile_app_distribution, facultatif).
+MOBILE_APP_CODE = 'remise_cheques'
+MOBILE_APP_PACKAGE = 'ci.ivorycocoa.remise_cheques'
+MOBILE_APP_ICON = 'ivorycocoa_secretariat/mobile_app/remise_cheques/assets/icon/app_icon.png'
 
 
 def post_init_hook(env):
     align_companies(env)
     align_voucher_sequence(env)
     align_feature_groups(env)
+
+
+def ensure_mobile_app_entry(env):
+    """Inscrit l'application au catalogue « Applications mobiles », si ce
+    module est installé, pour que la banderole de mise à jour de l'application
+    trouve les versions publiées. Rejouée à chaque installation et mise à jour
+    du module (data/secretariat_mobile_app_data.xml). Il ne reste alors qu'à publier l'APK
+    (Applications mobiles › Remise des chèques › Publier une version).
+
+    Ne modifie jamais une fiche existante (même code ou même paquet, archivée
+    comprise) : l'administrateur garde la main. Renvoie la fiche, ou False.
+    """
+    if 'mobile.app' not in env:
+        return False
+    App = env['mobile.app'].sudo().with_context(active_test=False)
+    existing = App.search(['|', ('code', '=', MOBILE_APP_CODE),
+                           ('package_name', '=', MOBILE_APP_PACKAGE)], limit=1)
+    if existing:
+        return existing
+    groups = env['res.groups']
+    for xmlid in ('ivorycocoa_secretariat.group_secretariat_cheque',
+                  'ivorycocoa_secretariat.group_secretariat_manager'):
+        groups |= env.ref(xmlid, raise_if_not_found=False) or env['res.groups']
+    vals = {
+        'name': "Remise des chèques",
+        'code': MOBILE_APP_CODE,
+        'package_name': MOBILE_APP_PACKAGE,
+        'description': "Application des secrétariats : remise des chèques aux "
+                       "fournisseurs, décharge photographiée et contrôlée.",
+        'group_ids': [(6, 0, groups.ids)],
+    }
+    try:
+        with file_open(MOBILE_APP_ICON, 'rb') as icon:
+            vals['icon'] = base64.b64encode(icon.read())
+    except (OSError, ValueError):
+        _logger.info("Icône de l'application introuvable (%s) : fiche sans icône.",
+                     MOBILE_APP_ICON)
+    app = App.create(vals)
+    _logger.info("Application « Remise des chèques » inscrite au catalogue des "
+                 "applications mobiles (code %s).", MOBILE_APP_CODE)
+    return app
 
 
 #: Fonctionnalités du secrétariat (17.0.4.1.0), dans l'ordre d'affichage.

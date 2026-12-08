@@ -39,11 +39,14 @@ void main() {
 
   test('la version de l’app suit pubspec.yaml', () {
     final pubspec = File('pubspec.yaml').readAsStringSync();
-    final v = RegExp(
-      r'^version:\s*([\d.]+)\+',
+    final m = RegExp(
+      r'^version:\s*([\d.]+)\+(\d+)',
       multiLine: true,
-    ).firstMatch(pubspec)!.group(1);
-    expect(AppConfig.version, v);
+    ).firstMatch(pubspec)!;
+    expect(AppConfig.version, m.group(1));
+    // Le numéro de build est le versionCode Android : la banderole de mise à
+    // jour le compare à celui publié dans Odoo.
+    expect(AppConfig.versionCode, int.parse(m.group(2)!));
   });
 
   test('comparaison de versions', () {

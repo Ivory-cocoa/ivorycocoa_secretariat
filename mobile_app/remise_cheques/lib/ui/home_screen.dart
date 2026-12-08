@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
+import '../core/apk_update.dart';
 import '../core/config.dart';
 import '../core/format.dart';
 import '../core/models.dart';
@@ -40,6 +41,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _debounce;
   final _lists = <String, _ListState>{};
 
+  /// Téléchargement de la mise à jour : garde sa progression quand /me est
+  /// relu (retour au premier plan, actualisation).
+  final _updater = ApkUpdater();
+
+  /// Relit /me toutes les heures, application ouverte : la banderole de mise à
+  /// jour apparaît sans redémarrage, et son lien (signé 24 h) reste valable.
+  Timer? _meTimer;
+
   List<_Tab> get _tabs => [
     const _Tab('to_deliver', 'À remettre', Icons.outbox_outlined),
     const _Tab('delivered', 'Remis', Icons.task_alt),
@@ -66,12 +75,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       outbox.process();
       _refresh();
     });
+    _meTimer = Timer.periodic(const Duration(hours: 1), (_) {
+      if (mounted && !_updater.busy) _loadMe();
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _debounce?.cancel();
+    _meTimer?.cancel();
+    _updater.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -183,6 +197,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _me != null &&
         _me!.minAppVersion.isNotEmpty &&
         compareVersions(AppConfig.version, _me!.minAppVersion) < 0;
+    final update = _me?.update;
+    final updateAvailable =
+        update != null && update.isNewerThan(AppConfig.versionCode);
 
     return Scaffold(
       appBar: AppBar(
@@ -236,7 +253,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           title: 'Mettez l’application à jour',
                           body:
                               'Cette version (${AppConfig.version}) n’est plus acceptée : '
-                              'installez la version ${_me!.minAppVersion} ou plus récente.',
+                              'installez la version ${_me!.minAppVersion} ou plus récente'
+                              '${updateAvailable ? ' avec « Mettre à jour » ci-dessous.' : '.'}',
+                        ),
+                      ),
+                    if (updateAvailable)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: UpdateBanner(
+                          update: update,
+                          currentVersionCode: AppConfig.versionCode,
+                          updater: _updater,
                         ),
                       ),
                     if (_meError != null && _me == null)

@@ -20,6 +20,7 @@ from functools import wraps
 
 from odoo import _, fields, http
 from odoo.exceptions import AccessDenied, AccessError, MissingError, UserError, ValidationError
+from odoo.tools import config
 from odoo.http import Response, request
 
 from ..models import discharge_reader
@@ -69,8 +70,18 @@ def fail(code, message, status=400, data=None):
 
 
 def _client_ip():
-    forwarded = request.httprequest.headers.get('X-Forwarded-For', '')
-    return forwarded.split(',')[0].strip() or request.httprequest.remote_addr or ''
+    """Adresse IP du client, pour les limites de tentatives et les journaux.
+
+    `X-Forwarded-For` n'est lu que derrière le proxy (`proxy_mode`), et seule sa
+    DERNIÈRE entrée compte : c'est celle qu'ajoute le proxy. Les précédentes
+    viennent du client, qui peut les inventer pour échapper aux limites.
+    """
+    httprequest = request.httprequest
+    if config.get('proxy_mode'):
+        hops = [h.strip() for h in (httprequest.headers.get('X-Forwarded-For') or '').split(',')]
+        if hops[-1]:
+            return hops[-1]
+    return httprequest.remote_addr or ''
 
 
 def _body():

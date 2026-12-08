@@ -224,4 +224,5 @@ class PaymentRequest(models.Model):
         checks = self.check_ids.filtered(lambda c: c.state != 'cancelled')
         if not checks:
             raise UserError(_("Cette demande n'a aucun chèque actif."))
-        return self.env['secretariat.cheque.destination.wizard']._open_for_checks(checks)
+        return self.env['secretariat.cheque.destination.wizard']._open_for_checks(
+            checks, pick_lines=True)

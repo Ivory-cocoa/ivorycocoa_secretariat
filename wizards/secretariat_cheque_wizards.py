@@ -17,6 +17,9 @@ from odoo import _, api, fields, models
 from odoo.exceptions import UserError
 from odoo.tools import format_amount, format_date
 
+#: Chèques au plus dans un même passage de l'assistant « Destination ».
+MAX_CHECKS = 500
+
 
 class SecretariatChequeDestinationWizard(models.TransientModel):
     _name = 'secretariat.cheque.destination.wizard'
@@ -32,12 +35,22 @@ class SecretariatChequeDestinationWizard(models.TransientModel):
     origin_destination_id = fields.Many2one(
         'secretariat.cheque.destination', readonly=True)
     intro = fields.Char(readonly=True)
+    # 17.0.4.6.0 : depuis une demande (tous ses chèques), le comptable coche
+    # les lignes qui partent au même secrétariat. Depuis la liste des
+    # chèques, la sélection est déjà faite : pas de cases.
+    pick_lines = fields.Boolean(readonly=True)
 
     @api.onchange('apply_all_id')
     def _onchange_apply_all(self):
         if self.apply_all_id:
-            for line in self.line_ids.filtered(lambda l: not l.locked):
+            for line in self._lines_for_apply_all():
                 line.destination_id = self.apply_all_id
+
+    def _lines_for_apply_all(self):
+        """Lignes modifiables cochées ; aucune cochée : toutes."""
+        lines = self.line_ids.filtered(lambda l: not l.locked)
+        picked = lines.filtered('selected') if self.pick_lines else lines
+        return picked or lines
 
     @api.model
     def _line_vals(self, check, destination=None):
@@ -68,15 +81,34 @@ class SecretariatChequeDestinationWizard(models.TransientModel):
         }
 
     @api.model
-    def _open_for_checks(self, checks):
+    def _open_for_checks(self, checks, pick_lines=False):
         checks = checks.sudo().filtered(lambda c: c.state != 'cancelled')
         if not checks:
             raise UserError(_("Aucun chèque actif sélectionné."))
+        if len(checks) > MAX_CHECKS:
+            raise UserError(_(
+                "%(count)s chèques sélectionnés : c'est trop pour un seul "
+                "passage (%(max)s au plus). Filtrez la liste (destination, "
+                "demande, date) puis recommencez.",
+                count=len(checks), max=MAX_CHECKS))
+        if pick_lines and len(checks) > 1:
+            intro = _("Cochez les chèques qui partent au même secrétariat, puis "
+                      "choisissez-le dans « Même destination pour tous » : seules "
+                      "les lignes cochées sont remplies (toutes si aucune n'est "
+                      "cochée). Recommencez pour un autre secrétariat, puis "
+                      "Appliquer.")
+        elif len(checks) > 1:
+            intro = _("%s chèques sélectionnés : choisissez leur secrétariat dans "
+                      "« Même destination pour tous », vérifiez les lignes, puis "
+                      "Appliquer.", len(checks))
+        else:
+            intro = _("Choisissez le secrétariat qui remettra ce chèque à son "
+                      "bénéficiaire. Une destination vide : le chèque n'est pas "
+                      "suivi par un secrétariat.")
         wizard = self.create({
             'line_ids': [(0, 0, self._line_vals(check)) for check in checks],
-            'intro': _("Choisissez le secrétariat qui remettra chaque chèque à son "
-                       "bénéficiaire. Une destination vide : le chèque n'est pas "
-                       "suivi par un secrétariat."),
+            'pick_lines': bool(pick_lines and len(checks) > 1),
+            'intro': intro,
         })
         return wizard._open(_("Destination des chèques"))
 
@@ -162,6 +194,9 @@ class SecretariatChequeDestinationWizardLine(models.TransientModel):
     request_ref = fields.Char(string="Demande", readonly=True)
     check_state_label = fields.Char(string="État", readonly=True)
     locked = fields.Boolean(string="Déjà remis", readonly=True)
+    selected = fields.Boolean(
+        string="Cocher",
+        help="Coché : « Même destination pour tous » remplit cette ligne.")
 
 
 class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):

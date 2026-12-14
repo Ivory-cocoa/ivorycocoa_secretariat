@@ -3,9 +3,11 @@
 /**
  * Guichet de remise des chèques — l'écran guidé de la secrétaire dans Odoo.
  *
- * Cinq étapes : 1. le chèque · 2. qui le reçoit · 3. la décharge signée ·
- * 4. le contrôle par l'IA · 5. la confirmation. Un récapitulatif reste
- * visible à droite. Toutes les règles (droits, contrôle, justification,
+ * Cinq étapes : 1. le chèque · 2. la décharge signée · 3. sa lecture et
+ * son contrôle par l'IA · 4. qui le reçoit (prérempli par la lecture de la
+ * pièce d'identité photocopiée sur la décharge, que la secrétaire compare à
+ * la pièce présentée) · 5. la confirmation. Un récapitulatif reste visible
+ * à droite. Toutes les règles (droits, contrôle, justification,
  * décision selon la destination) sont celles du serveur
  * (`secretariat.cheque.desk`) : l'écran ne fait que guider.
  */
@@ -27,13 +29,23 @@ const ACCEPT = "application/pdf,image/jpeg,image/png,image/webp,image/heic,image
 
 // Lettres ou chiffres au moins dans le numéro (même règle que le serveur).
 const ID_MIN_CHARS = 5;
-const ID_TYPES = ["CNI", "Passeport", "Carte consulaire", "Permis", "Carte professionnelle", "Autre"];
+/** Types de pièce si le serveur ne les donne pas (il les donne toujours). */
+const ID_KINDS = [
+    { key: "cni", label: "CNI" }, { key: "passport", label: "Passeport" },
+    { key: "consular_card", label: "Carte consulaire" }, { key: "residence_card", label: "Carte de séjour" },
+    { key: "driving_licence", label: "Permis de conduire" },
+    { key: "professional_card", label: "Carte professionnelle" }, { key: "other", label: "Autre pièce" },
+];
+/** Comparaison d'un numéro ou d'un nom sans tenir compte de la casse, des
+ *  accents ni de la ponctuation. */
+const plain = (value) => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase().replace(/[^A-Z0-9]/g, "");
 
 export const STEPS = [
     { n: 1, key: "cheque", label: "Le chèque", icon: "fa-search" },
-    { n: 2, key: "recipient", label: "Qui le reçoit", icon: "fa-user" },
-    { n: 3, key: "discharge", label: "La décharge", icon: "fa-file-text-o" },
-    { n: 4, key: "control", label: "Contrôle", icon: "fa-shield" },
+    { n: 2, key: "discharge", label: "La décharge", icon: "fa-file-text-o" },
+    { n: 3, key: "control", label: "Lecture et contrôle", icon: "fa-shield" },
+    { n: 4, key: "recipient", label: "Qui le reçoit", icon: "fa-user" },
     { n: 5, key: "confirm", label: "Confirmation", icon: "fa-check" },
 ];
 
@@ -56,7 +68,12 @@ const SIGNATURE = {
 };
 
 function emptyRecipient(today) {
-    return { mode: "self", name: "", idType: "CNI", idNumber: "", phone: "", date: today || "" };
+    return {
+        mode: "self", name: "", idType: "cni", idNumber: "", phone: "", date: today || "",
+        // Identité lue sur la décharge (null : rien de lu, saisie à la main)
+        // et « j'ai comparé avec la pièce présentée ».
+        proposed: null, compared: false,
+    };
 }
 
 function freshFlow(today) {
@@ -78,6 +95,8 @@ function freshFlow(today) {
         acknowledged: false,
         done: null,
         submitted: { recipient: false },
+        // « Qui le reçoit » validé (et confronté à la décharge).
+        recipientDone: false,
     };
 }
 
@@ -129,7 +148,6 @@ export class SecretariatChequeDesk extends Component {
         this.dialog = useService("dialog");
         this.STEPS = STEPS;
         this.CHECKLIST = CHECKLIST;
-        this.ID_TYPES = ID_TYPES;
         this.ACCEPT = ACCEPT;
         this.searchRef = useRef("search");
         this.fileRef = useRef("fileInput");
@@ -184,6 +202,11 @@ export class SecretariatChequeDesk extends Component {
     // ------------------------------------------------------------------
     get flow() {
         return this.state.flow;
+    }
+
+    get idKinds() {
+        const kinds = this.state.overview && this.state.overview.id_kinds;
+        return kinds && kinds.length ? kinds : ID_KINDS;
     }
 
     get today() {
@@ -392,14 +415,14 @@ export class SecretariatChequeDesk extends Component {
         if (n === flow.step) {
             return "current";
         }
-        if (n === 4 && !flow.rules.ai_active && flow.step > 3) {
+        if (n === 3 && flow.step > 3 && !this.controlled) {
             return "skipped";
         }
         return n < flow.step ? "done" : "todo";
     }
 
     stepLabel(step) {
-        if (step.n === 4 && this.flow.delivery && !this.flow.rules.ai_active) {
+        if (step.n === 3 && this.flow.delivery && !this.flow.rules.ai_active) {
             return "Sans contrôle";
         }
         return step.label;
@@ -419,16 +442,40 @@ export class SecretariatChequeDesk extends Component {
         if (n === 2) {
             return true;
         }
-        if (n >= 3 && this.recipientErrors.length) {
+        if (n === 3) {
+            return this.controlled;
+        }
+        if (!this.canLeaveControl) {
             return false;
         }
-        if (n === 3) {
+        if (n === 4) {
             return true;
         }
-        if (n === 4) {
-            return flow.rules.ai_active && !!flow.check;
+        // L'identité doit avoir été validée (et confrontée) par « Continuer ».
+        return flow.recipientDone && !this.recipientErrors.length;
+    }
+
+    /** La décharge jointe passe par l'IA (active, et une décharge est jointe). */
+    get needsControl() {
+        return this.flow.rules.ai_active && this.flow.files.length > 0;
+    }
+
+    /** La décharge jointe a été lue par l'IA. */
+    get controlled() {
+        return this.needsControl && !!this.flow.check;
+    }
+
+    /** L'étape « Qui le reçoit » est ouverte : décharge jointe (ou
+     *  facultative) et, si elle doit être contrôlée, ni refusée ni à reprendre. */
+    get canLeaveControl() {
+        if (!this.canLeaveDischarge) {
+            return false;
         }
-        return this.readyForConfirm;
+        if (!this.needsControl) {
+            return true;
+        }
+        const decision = this.flow.check && this.flow.check.decision;
+        return !!decision && decision !== "blocked" && decision !== "retake";
     }
 
     goStep(n) {
@@ -436,6 +483,11 @@ export class SecretariatChequeDesk extends Component {
             return;
         }
         this.flow.step = n;
+        if (n === 4) {
+            // Retour sur l'identité : elle sera de nouveau confrontée.
+            this.flow.recipientDone = false;
+            this.flow.acknowledged = false;
+        }
         if (n === 1) {
             setTimeout(() => this.focusSearch(), 0);
         }
@@ -457,7 +509,7 @@ export class SecretariatChequeDesk extends Component {
         setTimeout(() => this.focusSearch(), 0);
     }
 
-    // Étape 1 → 2 -------------------------------------------------------
+    // Étape 1 → 2 : le chèque choisi, on passe à sa décharge ---------------
     async chooseDelivery(id, alsoIds = []) {
         if (this.flow.delivery && this.flow.delivery.id !== id && !this.flow.done
             && (this.flow.files.length || this.flow.check)) {
@@ -488,7 +540,6 @@ export class SecretariatChequeDesk extends Component {
             this.state.flow = flow;
             await this.loadRules();
             this.flow.step = 2;
-            setTimeout(() => this.nameRef.el && this.nameRef.el.focus(), 0);
         } finally {
             this.state.busy = false;
         }
@@ -502,7 +553,6 @@ export class SecretariatChequeDesk extends Component {
         }
     }
 
-    // Étape 2 -------------------------------------------------------------
     get chosenItems() {
         const flow = this.flow;
         const all = [flow.delivery, ...flow.siblings].filter(Boolean);
@@ -525,6 +575,81 @@ export class SecretariatChequeDesk extends Component {
         await this.loadRules();
     }
 
+    // Étape 4 : qui le reçoit -----------------------------------------------
+    get proposed() {
+        return this.flow.recipient.proposed;
+    }
+
+    /** Reprend l'identité lue sur la décharge dans les cases que la
+     *  secrétaire n'a pas remplies elle-même. */
+    applyIdentity(read) {
+        const r = this.flow.recipient;
+        const previous = r.proposed;
+        const next = read && (read.usable || read.name) ? read : null;
+        r.proposed = next;
+        r.compared = false;
+        this.flow.recipientDone = false;
+        if (!next) {
+            return;
+        }
+        if (next.usable && (!r.idNumber.trim() || (previous && plain(r.idNumber) === plain(previous.number)))) {
+            r.idNumber = next.number;
+            if (next.kind) {
+                r.idType = next.kind;
+            }
+        }
+        if (next.name && (!r.name.trim() || (previous && plain(r.name) === plain(previous.name)))) {
+            r.name = next.name;
+        }
+    }
+
+    useReadName() {
+        this.flow.recipient.name = this.proposed.name;
+    }
+
+    useReadId() {
+        const r = this.flow.recipient;
+        r.idNumber = this.proposed.number;
+        if (this.proposed.kind) {
+            r.idType = this.proposed.kind;
+        }
+    }
+
+    /** D'où vient le numéro affiché : lu sur la décharge, corrigé, saisi. */
+    get idOrigin() {
+        const r = this.flow.recipient;
+        if (!r.idNumber.trim()) {
+            return null;
+        }
+        const read = this.proposed && this.proposed.usable ? this.proposed.number : "";
+        if (!read) {
+            return { tone: "manual", text: "saisi à la main" };
+        }
+        return plain(r.idNumber) === plain(read)
+            ? { tone: "scan", text: "lu sur la décharge" }
+            : { tone: "edited", text: "corrigé" };
+    }
+
+    get nameOrigin() {
+        const r = this.flow.recipient;
+        const read = (this.proposed && this.proposed.name) || "";
+        if (!read || !r.name.trim()) {
+            return null;
+        }
+        const source = this.proposed.name_source === "id" ? "lu sur la pièce" : "lu sur la décharge (manuscrit)";
+        return plain(r.name) === plain(read) ? { tone: "scan", text: source } : { tone: "edited", text: "modifié" };
+    }
+
+    get noIdentityText() {
+        const check = this.flow.check;
+        if (check && check.decision_verdict === "unavailable") {
+            return "La décharge n'a pas pu être lue pour l'instant : saisissez le nom et la pièce d'identité de la personne.";
+        }
+        return check && check.id_document_seen
+            ? "Le numéro de la pièce d'identité est illisible sur la décharge : saisissez-le d'après la pièce présentée."
+            : "La photocopie de la pièce d'identité n'a pas été trouvée sur la décharge : saisissez le nom et la pièce de la personne.";
+    }
+
     useBeneficiaryName() {
         this.flow.recipient.name = (this.flow.delivery && this.flow.delivery.beneficiary) || "";
     }
@@ -544,7 +669,10 @@ export class SecretariatChequeDesk extends Component {
             errors.push({ field: "name", text: "Nom et prénoms de la personne qui reçoit le chèque." });
         }
         if ((r.idNumber || "").replace(/[^0-9A-Za-z]/g, "").length < ID_MIN_CHARS) {
-            errors.push({ field: "idNumber", text: "Numéro de la pièce d'identité : il figure sur la décharge." });
+            errors.push({ field: "idNumber", text: "Numéro de la pièce d'identité : il figure sur la pièce présentée et sur la décharge." });
+        }
+        if (r.proposed && !r.compared) {
+            errors.push({ field: "compared", text: "Comparez avec la pièce présentée, puis cochez la case." });
         }
         if (!r.date) {
             errors.push({ field: "date", text: "Date de remise." });
@@ -580,21 +708,45 @@ export class SecretariatChequeDesk extends Component {
         if (this.recipientErrors.length) {
             return;
         }
-        flow.step = 3;
-        if (flow.check && flow.check.id) {
-            // Pièce corrigée après le contrôle : la décision en tient compte.
-            flow.check = await this.call("desk_check_decision",
-                [flow.check.id, flow.chosenIds, this.idNumberValue]);
+        if (this.controlled) {
+            // La pièce validée est confrontée à celle lue sur la décharge :
+            // la décision finale (justification ou non) en tient compte.
+            this.state.busy = true;
+            try {
+                flow.check = await this.call("desk_check_decision",
+                    [flow.check.id, flow.chosenIds, this.idNumberValue]);
+            } finally {
+                this.state.busy = false;
+            }
+        }
+        flow.recipientDone = true;
+        flow.step = 5;
+        if (this.decision === "reason") {
+            setTimeout(() => this.reasonRef.el && this.reasonRef.el.focus(), 0);
         }
     }
 
+    recipientBack() {
+        this.goStep(this.controlled ? 3 : 2);
+    }
+
+    /** « CNI CI0012345 » : le numéro précédé du type, comme le serveur. */
     get idNumberValue() {
         const r = this.flow.recipient;
         const number = (r.idNumber || "").trim();
-        return number ? `${r.idType} ${number}` : "";
+        if (!number) {
+            return "";
+        }
+        const kind = this.idKinds.find((k) => k.key === r.idType);
+        return kind && kind.key !== "other" ? `${kind.label} ${number}` : number;
     }
 
-    // Étape 3 : la décharge ------------------------------------------------
+    /** Pièce à confronter par le serveur : seulement une fois validée. */
+    get idForDecision() {
+        return this.flow.recipientDone ? this.idNumberValue : null;
+    }
+
+    // Étape 2 : la décharge ------------------------------------------------
     get checklistDone() {
         return Object.values(this.flow.checklist).filter(Boolean).length;
     }
@@ -630,7 +782,7 @@ export class SecretariatChequeDesk extends Component {
     }
 
     onPaste(ev) {
-        if (this.flow.step !== 3 || this.flow.done) {
+        if (this.flow.step !== 2 || this.flow.done) {
             return;
         }
         const files = [...((ev.clipboardData && ev.clipboardData.files) || [])];
@@ -767,6 +919,21 @@ export class SecretariatChequeDesk extends Component {
             this.flow.check = null;
             this.flow.reason = "";
         }
+        // Autre décharge : ce qui en avait été lu ne vaut plus. Ce que la
+        // secrétaire a tapé elle-même reste.
+        const r = this.flow.recipient;
+        if (r.proposed) {
+            if (plain(r.idNumber) === plain(r.proposed.number)) {
+                r.idNumber = "";
+            }
+            if (plain(r.name) === plain(r.proposed.name)) {
+                r.name = "";
+            }
+            r.proposed = null;
+        }
+        r.compared = false;
+        this.flow.recipientDone = false;
+        this.flow.acknowledged = false;
     }
 
     openPreview(file) {
@@ -803,17 +970,19 @@ export class SecretariatChequeDesk extends Component {
             this.notification.add("Joignez le scan ou la photo de la décharge signée.", { type: "warning" });
             return;
         }
-        if (flow.files.length && flow.rules.ai_active) {
-            flow.step = 4;
+        if (this.needsControl) {
+            flow.step = 3;
             if (!flow.check) {
                 await this.runCheck();
             }
             return;
         }
-        flow.step = 5;
+        // Sans contrôle par l'IA : l'identité se saisit à la main.
+        flow.step = 4;
+        setTimeout(() => this.nameRef.el && this.nameRef.el.focus(), 0);
     }
 
-    // Étape 4 : le contrôle --------------------------------------------------
+    // Étape 3 : lecture et contrôle ---------------------------------------------
     async runCheck() {
         const flow = this.flow;
         flow.checking = true;
@@ -828,13 +997,11 @@ export class SecretariatChequeDesk extends Component {
             flow.check = await this.call("desk_check", [
                 flow.chosenIds,
                 flow.files.map((f) => ({ name: f.name, mimetype: f.mimetype, data: f.data })),
-                this.idNumberValue,
             ]);
-            if (flow.check.decision === "reason") {
-                setTimeout(() => this.reasonRef.el && this.reasonRef.el.focus(), 0);
-            }
+            // L'identité lue sur la décharge préremplit « Qui le reçoit ».
+            this.applyIdentity(flow.check.identity_read);
         } catch {
-            flow.step = 3;
+            flow.step = 2;
         } finally {
             clearInterval(this._tick);
             flow.checking = false;
@@ -853,7 +1020,8 @@ export class SecretariatChequeDesk extends Component {
             // Chèque que la photo n'a pas été lue pour : nouveau contrôle.
             flow.chosenIds = next;
             await this.loadRules();
-            if (flow.step >= 4) {
+            if (flow.step >= 3) {
+                flow.step = 3;
                 await this.runCheck();
             } else {
                 this.invalidateCheck();
@@ -863,7 +1031,7 @@ export class SecretariatChequeDesk extends Component {
         flow.chosenIds = next;
         await this.loadRules();
         flow.check = await this.call("desk_check_decision",
-            [flow.check.id, flow.chosenIds, this.idNumberValue]);
+            [flow.check.id, flow.chosenIds, this.idForDecision]);
     }
 
     async addSuggested(id) {
@@ -932,26 +1100,40 @@ export class SecretariatChequeDesk extends Component {
         return { ...info, icon, mention: (check && check.receipt_mention_read) || "" };
     }
 
-    get identity() {
+    /** Ce que l'IA a lu de la pièce d'identité (étape 3). */
+    get identityRead() {
         const check = this.flow.check;
-        const result = (check && check.id_result) || "unread";
-        const seen = Boolean(check && check.id_document_seen);
-        const text = {
-            match: "Conforme",
-            near: "Approchant : un caractère mal lu ?",
-            mismatch: "Différent du numéro saisi",
-            unread: seen ? "Numéro illisible sur la photocopie" : "Photocopie de la pièce absente",
-        }[result];
-        const details = [];
-        if (check && check.id_document_name) {
-            details.push(check.id_document_name);
+        const read = (check && check.identity_read) || {};
+        const seen = Boolean(read.seen);
+        let tone = "ok";
+        let text = "Lue : elle préremplit l'étape suivante";
+        if (!seen && read.usable) {
+            tone = "warn";
+            text = "Pas de photocopie de la pièce : numéro écrit à la main";
+        } else if (!seen) {
+            tone = "bad";
+            text = "Photocopie de la pièce absente";
+        } else if (!read.usable) {
+            tone = "warn";
+            text = "Numéro illisible sur la photocopie";
+        } else if (read.expired) {
+            tone = "warn";
+            text = "Lue — pièce expirée";
+        } else if (read.legibility === "poor") {
+            tone = "warn";
+            text = "Lue, mais peu lisible : à relire";
         }
-        if (check && check.id_document_expiry) {
-            details.push(`valable jusqu'au ${check.id_document_expiry}`);
+        const details = [];
+        if (read.name) {
+            details.push(read.name);
+        }
+        if (read.expiry) {
+            details.push(`valable jusqu'au ${read.expiry}`);
         }
         return {
-            read: (check && check.recipient_id_read) || "",
-            icon: this.criterionIcon(result),
+            number: read.number_display || "",
+            icon: { ok: "fa-check-circle sec-desk__ok", warn: "fa-question-circle sec-desk__warn",
+                bad: "fa-times-circle sec-desk__bad" }[tone],
             text,
             details: details.join(" · "),
         };
@@ -959,6 +1141,9 @@ export class SecretariatChequeDesk extends Component {
 
     get nameHint() {
         const check = this.flow.check;
+        if (!this.controlled) {
+            return "";
+        }
         const typed = (this.flow.recipient.name || "").trim();
         const onId = ((check && check.id_document_name) || "").trim();
         const read = onId || ((check && check.recipient_name_read) || "").trim();
@@ -985,8 +1170,11 @@ export class SecretariatChequeDesk extends Component {
         if (!flow.delivery || this.recipientErrors.length || !this.canLeaveDischarge) {
             return false;
         }
-        if (!flow.rules.ai_active || !flow.files.length) {
+        if (!this.needsControl) {
             return true;
+        }
+        if (!flow.check) {
+            return false;
         }
         const decision = this.decision;
         if (decision === "confirm" || decision === "skip") {
@@ -999,18 +1187,15 @@ export class SecretariatChequeDesk extends Component {
         this.releaseFiles(this.flow.files);
         this.flow.files = [];
         this.invalidateCheck();
-        this.flow.step = 3;
+        this.flow.step = 2;
     }
 
     controlNext() {
-        if (this.readyForConfirm) {
-            this.flow.step = 5;
-        } else if (this.decision === "reason") {
-            this.notification.add(
-                `Expliquez en une phrase (${this.limits.reason_min} caractères au moins) pourquoi vous confirmez.`,
-                { type: "warning" });
-            this.reasonRef.el && this.reasonRef.el.focus();
+        if (!this.canLeaveControl) {
+            return;
         }
+        this.flow.step = 4;
+        setTimeout(() => this.nameRef.el && this.nameRef.el.focus(), 0);
     }
 
     // Étape 5 : confirmation --------------------------------------------------
@@ -1028,6 +1213,13 @@ export class SecretariatChequeDesk extends Component {
 
     async confirm() {
         const flow = this.flow;
+        if (this.decision === "reason" && this.reasonLength < this.limits.reason_min) {
+            this.notification.add(
+                `Expliquez en une phrase (${this.limits.reason_min} caractères au moins) pourquoi vous confirmez.`,
+                { type: "warning" });
+            this.reasonRef.el && this.reasonRef.el.focus();
+            return;
+        }
         if (!this.readyForConfirm || !flow.acknowledged || this.state.busy) {
             return;
         }
@@ -1037,10 +1229,11 @@ export class SecretariatChequeDesk extends Component {
             delivered_date: r.date,
             recipient_name: r.name.trim(),
             recipient_id_number: this.idNumberValue,
+            recipient_id_kind: r.idType,
             recipient_phone: (r.phone || "").trim(),
             note: (flow.note || "").trim(),
         };
-        if (flow.check && flow.rules.ai_active) {
+        if (this.controlled) {
             values.check_id = flow.check.id;
             values.reason = flow.check.decision === "reason" ? flow.reason.trim() : "";
         } else {

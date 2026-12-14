@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.7.0',
+    'version': '17.0.4.8.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -100,6 +100,13 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
   absente, illisible ou différente : la remise doit être justifiée et le
   Responsable du secrétariat en est averti. La signature imprimée sur la
   pièce, reproduite par la photocopie, ne compte pas comme signature.
+* **Identité lue sur la décharge** : la secrétaire joint (ou photographie)
+  d'abord la décharge ; l'IA lit la photocopie de la pièce d'identité —
+  type, numéro, nom et prénoms, date d'expiration — et préremplit « Qui
+  reçoit le chèque ». La secrétaire compare avec la pièce présentée, corrige
+  au besoin, complète le téléphone. La fiche garde d'où vient le numéro
+  (lu, lu puis corrigé, saisi à la main) ; une pièce expirée est signalée
+  sans bloquer. Pièce absente ou illisible : saisie à la main, justifiée.
 * **Tableau de bord** de la remise, recherche des chèques et des décharges
   (aperçu en un clic), analyse des délais.
 * **Relances** : délais d'alerte et critique par destination ; chaque matin,

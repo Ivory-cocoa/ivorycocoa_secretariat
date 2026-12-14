@@ -128,6 +128,7 @@ class SecretariatDischargeCheck(models.Model):
              "écrit à la main sur la décharge).")
     id_document_name = fields.Char(string="Nom sur la pièce")
     id_document_expiry = fields.Char(string="Pièce valable jusqu'au")
+    id_document_legibility = fields.Char(string="Lisibilité de la pièce")
     result_json = fields.Text(string="Lecture brute")
     model_name = fields.Char(string="Modèle")
     input_tokens = fields.Integer()
@@ -298,6 +299,7 @@ class SecretariatDischargeCheck(models.Model):
             'id_document_seen': id_seen,
             'id_document_kind': (id_doc.get('kind') or '')[:32] if id_seen else False,
             'id_document_expiry': (id_doc.get('expiry_date') or '')[:32] if id_seen else False,
+            'id_document_legibility': (id_doc.get('legibility') or '')[:16] if id_seen else False,
             'result_json': json.dumps(result, ensure_ascii=False, indent=1),
             'model_name': meta.get('model'),
             'input_tokens': meta.get('input_tokens') or 0,
@@ -317,6 +319,66 @@ class SecretariatDischargeCheck(models.Model):
                 "Cette photo n'a pas été confrontée à : %s. Reprenez la photo "
                 "en choisissant ces chèques.", ", ".join(missing.mapped('name'))))
         return lines
+
+    def _identity_read(self, on_date=None):
+        """Identité de la personne qui reçoit le chèque, LUE sur la décharge :
+        de quoi préremplir la remise (application, guichet, assistant). La
+        secrétaire la compare à la pièce présentée et la corrige au besoin.
+        ``on_date`` : date de remise, pour dire si la pièce est expirée."""
+        self.ensure_one()
+        try:
+            result = json.loads(self.result_json or '{}')
+        except ValueError:
+            result = {}
+        proposal = discharge_reader.identity_proposal(result if isinstance(result, dict) else {})
+        # Les champs enregistrés font foi (lectures d'avant ce champ JSON).
+        number = self.recipient_id_read or proposal['number']
+        kind = proposal['kind'] or (
+            self.id_document_kind if self.id_document_kind in discharge_reader.ID_KIND_LABELS else '')
+        expiry_text = self.id_document_expiry or proposal['expiry']
+        expiry = discharge_reader.parse_date(expiry_text)
+        on_date = on_date or fields.Date.context_today(self)
+        usable = len(discharge_reader.id_number_key(number)) >= 5
+        return {
+            'seen': bool(self.id_document_seen),
+            'kind': kind,
+            'kind_label': discharge_reader.ID_KIND_LABELS.get(kind, ''),
+            'number': number,
+            'number_source': proposal['number_source'] or ('id' if self.id_document_seen and number else ''),
+            'number_display': discharge_reader.id_number_display(kind, number),
+            # Un numéro trop court n'est pas proposé : il serait refusé.
+            'usable': usable,
+            'name': self.id_document_name or proposal['name'],
+            'name_source': 'id' if self.id_document_name else proposal['name_source'],
+            'name_written': self.recipient_name_read or proposal['name_written'],
+            'expiry': expiry_text or '',
+            'expiry_date': fields.Date.to_string(expiry) if expiry else '',
+            'expired': bool(expiry and expiry < on_date),
+            'legibility': self.id_document_legibility or proposal['legibility'] or '',
+        }
+
+    def _identity_for_delivery(self, id_number, id_kind=None, on_date=None):
+        """Ce que la fiche de remise retient de la pièce : type, date
+        d'expiration, et d'où vient le numéro enregistré."""
+        self.ensure_one()
+        read = self._identity_read(on_date)
+        outcome = discharge_reader.compare_id_number(id_number, read['number']) \
+            if read['usable'] else 'unread'
+        if outcome == 'match':
+            source = 'scan'
+        elif outcome in ('near', 'mismatch'):
+            source = 'scan_edited'
+        else:
+            source = 'manual'
+        same_document = outcome in ('match', 'near')
+        kind = id_kind if id_kind in discharge_reader.ID_KIND_LABELS else (
+            discharge_reader.id_kind_from_text(id_number)
+            or (read['kind'] if same_document else ''))
+        return {
+            'kind': kind or False,
+            'expiry': fields.Date.to_date(read['expiry_date']) if same_document and read['expiry_date'] else False,
+            'source': source,
+        }
 
     def _identity(self, id_number):
         """Pièce saisie / pièce écrite sur la décharge : dict ``result``
@@ -397,7 +459,7 @@ class SecretariatDischargeCheck(models.Model):
 
     def _confirm(self, deliveries, delivered_date, recipient_name,
                  recipient_id_number=False, recipient_phone=False,
-                 reason=False, note=False):
+                 reason=False, note=False, recipient_id_kind=False):
         """Confirme la remise de ``deliveries`` avec la décharge de ce
         contrôle, si la règle le permet."""
         self.ensure_one()
@@ -426,9 +488,12 @@ class SecretariatDischargeCheck(models.Model):
                 "une phrase pourquoi vous confirmez quand même.",
                 decision['message'] or dict(VERDICT_SELECTION)[decision['verdict']]))
         uploads = [(a.name, a.datas, a.mimetype) for a in self.attachment_ids.sudo()]
+        identity = self._identity_for_delivery(
+            recipient_id_number or '', recipient_id_kind, delivered_date) \
+            if decision['verdict'] != 'unavailable' and action != 'skip' else None
         deliveries._confirm_delivery(
             delivered_date, recipient_name, recipient_id_number,
-            recipient_phone, uploads, note=note)
+            recipient_phone, uploads, note=note, identity=identity)
         state = {'confirm': 'ok', 'reason': 'review', 'skip': 'none'}[action]
         if action == 'confirm' and decision['verdict'] == 'unavailable':
             state = 'pending'
@@ -461,6 +526,9 @@ class SecretariatDischargeCheck(models.Model):
             'id_document_name': self.id_document_name or '',
             'id_document_expiry': self.id_document_expiry or '',
             'id_result': identity.get('result') or '',
+            'id_document_legibility': self.id_document_legibility or '',
+            # Identité lue sur la décharge, pour préremplir la remise.
+            'identity_read': self._identity_read(),
             'error': self.error_message or '',
             'duration_s': self.duration_s,
             'created_at': fields.Datetime.to_string(self.create_date) + 'Z',

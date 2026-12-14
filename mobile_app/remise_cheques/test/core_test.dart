@@ -150,6 +150,36 @@ void main() {
     expect(Criterion.parse(null), Criterion.unread);
   });
 
+  test('identité lue sur la décharge : elle préremplit la remise', () {
+    final c = DischargeCheck.fromJson({
+      'id': 7,
+      'decision': 'confirm',
+      'identity_read': {
+        'seen': true,
+        'usable': true,
+        'number_display': 'CNI CI0012345',
+        'name': 'KOUASSI Jean',
+        'name_source': 'id',
+        'expiry': '12/05/2030',
+        'expired': false,
+        'legibility': 'good',
+      },
+    });
+    final read = c.identityRead!;
+    expect(read.hasSomething, isTrue);
+    expect(read.numberDisplay, 'CNI CI0012345');
+    expect(read.name, 'KOUASSI Jean');
+    expect(read.expired, isFalse);
+    // Serveur plus ancien : pas d'identité lue, saisie à la main.
+    expect(DischargeCheck.fromJson({'id': 8}).identityRead, isNull);
+    // Rien de lisible : rien à proposer.
+    final empty = DischargeCheck.fromJson({
+      'id': 9,
+      'identity_read': {'seen': false, 'usable': false, 'name': false},
+    });
+    expect(empty.identityRead!.hasSomething, isFalse);
+  });
+
   test('signature du bénéficiaire : seule la signature à la main compte', () {
     DischargeCheck parse(Map<String, dynamic> j) =>
         DischargeCheck.fromJson({'id': 1, ...j});

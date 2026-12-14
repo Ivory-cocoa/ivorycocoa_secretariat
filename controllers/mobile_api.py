@@ -450,8 +450,10 @@ class SecretariatMobileApi(http.Controller):
         form = request.httprequest.form
         ids = _ids(form.get('delivery_ids'))
         client_uuid = (form.get('client_uuid') or '').strip()[:64] or None
-        # Pièce saisie avant la photo (application 1.0.3+) : confrontée à
-        # celle écrite sur la décharge dès la réponse.
+        # Depuis l'application 1.1.0, la photo vient d'abord : la réponse
+        # porte ``identity_read`` (pièce lue sur la décharge) et l'identité
+        # est validée ensuite. Les versions 1.0.3 à 1.0.5 envoient encore la
+        # pièce saisie avant la photo : elle est confrontée dès la réponse.
         id_number = form.get('recipient_id_number')
         deliveries = request.env['secretariat.cheque.delivery'].browse(ids).exists()
         if not deliveries or len(deliveries) != len(set(ids)):
@@ -516,6 +518,7 @@ class SecretariatMobileApi(http.Controller):
             deliveries, delivered_date,
             data.get('recipient_name') or '',
             recipient_id_number=data.get('recipient_id_number') or False,
+            recipient_id_kind=(data.get('recipient_id_kind') or '').strip() or False,
             recipient_phone=data.get('recipient_phone') or False,
             reason=data.get('reason') or False,
             note=(data.get('note') or '').strip() or False)

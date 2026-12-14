@@ -38,6 +38,7 @@ PROTECTED_FIELDS = {
     'check_id', 'destination_id', 'state', 'auto_cancelled', 'cancel_reason',
     'received_date', 'received_by_id', 'delivered_date', 'delivered_by_id',
     'delivery_recorded_on', 'recipient_name', 'recipient_id_number',
+    'recipient_id_kind', 'recipient_id_expiry', 'recipient_id_source',
     'recipient_phone', 'discharge_attachment_ids', 'reset_count',
     'anomaly_notified', 'discharge_check_id', 'discharge_ai_state',
     'discharge_ai_reason', 'discharge_ai_retries', 'discharge_reviewed_by_id',
@@ -58,6 +59,13 @@ ALERT_LEVELS = [
     ('ok', "Dans les délais"),
     ('alert', "En retard"),
     ('critical', "Critique"),
+]
+
+#: D'où vient l'identité de la personne qui a reçu le chèque.
+ID_SOURCES = [
+    ('scan', "Lue sur la décharge"),
+    ('scan_edited', "Lue sur la décharge, puis corrigée"),
+    ('manual', "Saisie à la main"),
 ]
 
 #: Formats acceptés pour une décharge : un scan (PDF) ou une photo.
@@ -183,6 +191,21 @@ class SecretariatChequeDelivery(models.Model):
     recipient_id_number = fields.Char(
         string="Pièce d'identité", readonly=True,
         help="Numéro de la pièce d'identité présentée.")
+    recipient_id_kind = fields.Selection(
+        lambda self: self._id_kind_selection(),
+        string="Type de pièce", readonly=True)
+    recipient_id_expiry = fields.Date(
+        string="Pièce valable jusqu'au", readonly=True,
+        help="Date d'expiration lue sur la photocopie de la pièce d'identité.")
+    recipient_id_expired = fields.Boolean(
+        string="Pièce expirée à la remise",
+        compute='_compute_recipient_id_expired')
+    recipient_id_source = fields.Selection(
+        ID_SOURCES, string="Identité", readonly=True,
+        help="« Lue sur la décharge » : le numéro enregistré est celui que "
+             "l'IA a lu sur la photocopie de la pièce d'identité, validé par "
+             "la secrétaire. « Corrigée » : la secrétaire l'a modifié. "
+             "« Saisie à la main » : sans lecture de la décharge.")
     recipient_phone = fields.Char(string="Téléphone", readonly=True)
     discharge_attachment_ids = fields.Many2many(
         'ir.attachment',
@@ -499,6 +522,18 @@ class SecretariatChequeDelivery(models.Model):
             },
         }
 
+    @api.model
+    def _id_kind_selection(self):
+        from .discharge_reader import ID_KIND_LABELS
+        return list(ID_KIND_LABELS.items())
+
+    @api.depends('recipient_id_expiry', 'delivered_date')
+    def _compute_recipient_id_expired(self):
+        for delivery in self:
+            delivery.recipient_id_expired = bool(
+                delivery.recipient_id_expiry and delivery.delivered_date
+                and delivery.recipient_id_expiry < delivery.delivered_date)
+
     # ------------------------------------------------------------------
     # Confirmation de la remise (appelée par l'assistant)
     # ------------------------------------------------------------------
@@ -512,9 +547,32 @@ class SecretariatChequeDelivery(models.Model):
                 "Indiquez le numéro de la pièce d'identité de la personne qui "
                 "reçoit le chèque (CNI, passeport…) : il figure sur la décharge."))
 
+    @api.model
+    def _clean_identity(self, identity, recipient_id_number):
+        """Type, expiration et origine de la pièce, sous une forme sûre.
+        ``identity`` : dict ``kind``, ``expiry`` (date), ``source`` — fourni
+        par le contrôle de la décharge ; absent = saisie à la main."""
+        from .discharge_reader import ID_KIND_LABELS, id_kind_from_text
+        identity = identity or {}
+        kind = identity.get('kind')
+        if kind not in ID_KIND_LABELS:
+            kind = id_kind_from_text(recipient_id_number) or False
+        source = identity.get('source')
+        if source not in dict(ID_SOURCES):
+            source = 'manual'
+        expiry = identity.get('expiry') or False
+        return {
+            'recipient_id_kind': kind,
+            'recipient_id_expiry': expiry if source != 'manual' else False,
+            'recipient_id_source': source,
+        }
+
     def _confirm_delivery(self, delivered_date, recipient_name, recipient_id_number,
-                          recipient_phone, uploads, note=False):
+                          recipient_phone, uploads, note=False, identity=None):
         """Marque ``self`` comme remis.
+
+        ``identity`` : ce que le contrôle de la décharge sait de la pièce
+        d'identité (voir ``_clean_identity``).
 
         ``uploads`` : liste de ``(nom, données base64, type MIME)``. Chaque
         fiche reçoit SA copie de la décharge (le fichier lui-même n'est stocké
@@ -557,6 +615,9 @@ class SecretariatChequeDelivery(models.Model):
                 "joignez son scan ou sa photo.",
                 ", ".join(required.mapped('destination_id.name'))))
 
+        identity_values = self._clean_identity(identity, recipient_id_number)
+        expiry = identity_values['recipient_id_expiry']
+        source_label = dict(ID_SOURCES)[identity_values['recipient_id_source']]
         trusted = self._trusted()
         Attachment = self.env['ir.attachment'].sudo()
         stamp = fields.Datetime.now()
@@ -579,6 +640,7 @@ class SecretariatChequeDelivery(models.Model):
                 'confirm_channel': 'web',
                 'recipient_name': recipient_name,
                 'recipient_id_number': (recipient_id_number or "").strip() or False,
+                **identity_values,
                 'recipient_phone': (recipient_phone or "").strip() or False,
                 'discharge_attachment_ids': [(6, 0, attachments.ids)],
                 'received_date': delivery.received_date or stamp,
@@ -590,7 +652,12 @@ class SecretariatChequeDelivery(models.Model):
                 "Chèque remis le %(date)s à %(recipient)s%(id)s.",
                 date=format_date(self.env, delivered_date),
                 recipient=recipient_name,
-                id=(_(" (pièce n° %s)", recipient_id_number) if recipient_id_number else ""))
+                id=(_(" (pièce n° %(number)s — %(origin)s)",
+                      number=recipient_id_number, origin=source_label.lower())
+                    if recipient_id_number else ""))
+            if expiry and expiry < delivered_date:
+                body += " " + _("Pièce d'identité expirée depuis le %s.",
+                                format_date(self.env, expiry))
             delivery.message_post(
                 body=body, attachment_ids=attachments.ids,
                 subtype_xmlid='mail.mt_note')
@@ -637,6 +704,12 @@ class SecretariatChequeDelivery(models.Model):
             'delivered_by': delivery.delivered_by_id.name or '',
             'recipient_name': delivery.recipient_name or '',
             'recipient_id_number': delivery.recipient_id_number or '',
+            'recipient_id_kind': delivery.recipient_id_kind or '',
+            'recipient_id_expiry': _api_d(delivery.recipient_id_expiry),
+            'recipient_id_expired': delivery.recipient_id_expired,
+            'recipient_id_source': delivery.recipient_id_source or '',
+            'recipient_id_source_label': dict(ID_SOURCES).get(
+                delivery.recipient_id_source, ''),
             'recipient_phone': delivery.recipient_phone or '',
             'has_discharge': delivery.has_discharge,
             'discharge_ids': delivery.discharge_attachment_ids.ids,
@@ -704,6 +777,9 @@ class SecretariatChequeDelivery(models.Model):
             'delivery_recorded_on': False,
             'recipient_name': False,
             'recipient_id_number': False,
+            'recipient_id_kind': False,
+            'recipient_id_expiry': False,
+            'recipient_id_source': False,
             'recipient_phone': False,
             # La décharge reste dans l'historique (chatter), plus sur la fiche.
             'discharge_attachment_ids': [(5, 0, 0)],

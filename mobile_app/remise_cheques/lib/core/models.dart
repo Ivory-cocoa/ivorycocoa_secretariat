@@ -289,6 +289,39 @@ enum SignatureState {
   };
 }
 
+/// Identité de la personne qui reçoit le chèque, lue par l'IA sur la
+/// photocopie de sa pièce (à défaut, ce qu'elle a écrit à la main). Elle
+/// préremplit la remise ; la secrétaire compare avec la pièce présentée.
+class IdentityRead {
+  IdentityRead.fromJson(Map<String, dynamic> j)
+    : seen = _b(j['seen']),
+      usable = _b(j['usable']),
+      numberDisplay = _s(j['number_display']),
+      name = _s(j['name']),
+      nameSource = _s(j['name_source']),
+      expiry = _s(j['expiry']),
+      expired = _b(j['expired']),
+      legibility = _s(j['legibility']);
+
+  /// La photocopie de la pièce figure sur la décharge.
+  final bool seen;
+
+  /// Un numéro de pièce exploitable a été lu.
+  final bool usable;
+
+  /// « CNI CI0012345 » : le numéro précédé du type de pièce.
+  final String numberDisplay;
+  final String name;
+
+  /// « id » : nom imprimé sur la pièce ; « written » : écrit à la main.
+  final String nameSource;
+  final String expiry;
+  final bool expired;
+  final String legibility;
+
+  bool get hasSomething => usable || name.isNotEmpty;
+}
+
 class DischargeCheck {
   DischargeCheck.fromJson(Map<String, dynamic> j)
     : id = _i(j['id']),
@@ -304,6 +337,9 @@ class DischargeCheck {
       ),
       receiptMentionRead = _s(j['receipt_mention_read']),
       recipientNameRead = _s(j['recipient_name_read']),
+      identityRead = j['identity_read'] is Map<String, dynamic>
+          ? IdentityRead.fromJson(j['identity_read'] as Map<String, dynamic>)
+          : null,
       error = _s(j['error']),
       durationS = _d(j['duration_s']),
       lines = [
@@ -325,6 +361,9 @@ class DischargeCheck {
   final SignatureState signatureState;
   final String receiptMentionRead;
   final String recipientNameRead;
+
+  /// null avec un serveur d'avant 17.0.4.8.0 : saisie à la main.
+  final IdentityRead? identityRead;
   final String error;
   final double durationS;
   final List<CheckLine> lines;

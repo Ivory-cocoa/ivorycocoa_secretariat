@@ -390,7 +390,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
             _Step.photo => '1/3 · Photo de la décharge',
             _Step.checking => '2/3 · Lecture de la décharge',
             _Step.result => '3/3 · Contrôle et identité',
-            _Step.offline => 'Sans réseau · Qui reçoit le chèque ?',
+            _Step.offline => 'Sans réseau · Identité',
             _Step.done => 'Remise enregistrée',
             _Step.saved => 'Remise gardée',
           }),
@@ -913,6 +913,19 @@ class _DeliverFlowState extends State<DeliverFlow> {
         body:
             'Vous pouvez confirmer : la décharge sera contrôlée automatiquement plus tard.',
       ),
+      // Chèque et signature reconnus, mais pièce d'identité non lue : une
+      // justification sera exigée, on ne montre pas un résultat tout vert.
+      Decision.confirm
+          when check.identityRead != null && !check.identityRead!.usable =>
+        Banner2(
+          tone: Tone.warning,
+          icon: Icons.badge_outlined,
+          title: 'Chèque et signature reconnus, pièce d’identité non lue',
+          body:
+              '${check.identityRead!.seen ? 'Le numéro de la pièce est illisible sur la photocopie.' : 'La photocopie de la pièce d’identité n’apparaît pas sur la décharge.'}\n'
+              'Reprenez la photo avec une photocopie complète. Sinon, saisissez le '
+              'numéro de la pièce présentée : une justification sera demandée.',
+        ),
       Decision.confirm => Banner2(
         tone: Tone.success,
         title: 'Décharge reconnue',

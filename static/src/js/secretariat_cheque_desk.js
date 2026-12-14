@@ -1058,12 +1058,27 @@ export class SecretariatChequeDesk extends Component {
         }
         const message = check.message || "";
         switch (check.decision) {
-            case "confirm":
-                return check.decision_verdict === "unavailable"
-                    ? { tone: "info", icon: "fa-cloud", title: "Contrôle momentanément indisponible", short: "Contrôle différé",
-                        text: "Vous pouvez confirmer : la décharge sera contrôlée automatiquement plus tard." }
-                    : { tone: "ok", icon: "fa-check-circle", title: "Décharge reconnue", short: "Décharge reconnue",
-                        text: "C'est la photocopie de ce chèque, signée par le bénéficiaire." };
+            case "confirm": {
+                if (check.decision_verdict === "unavailable") {
+                    return { tone: "info", icon: "fa-cloud", title: "Contrôle momentanément indisponible", short: "Contrôle différé",
+                        text: "Vous pouvez confirmer : la décharge sera contrôlée automatiquement plus tard." };
+                }
+                // Chèque et signature reconnus, mais pièce d'identité non lue :
+                // une justification sera exigée à la confirmation, on l'annonce
+                // dès maintenant au lieu d'afficher un résultat tout vert.
+                const read = check.identity_read;
+                if (read && !read.usable && !this.flow.recipientDone) {
+                    return { tone: "warn", icon: "fa-id-card-o",
+                        title: "Chèque et signature reconnus, pièce d'identité non lue", short: "Pièce non lue",
+                        text: (read.seen
+                            ? "Le numéro de la pièce est illisible sur la photocopie."
+                            : "La photocopie de la pièce d'identité n'apparaît pas sur la décharge.")
+                            + "\nRemplacez la décharge par une photocopie complète. Sinon, vous saisirez le numéro"
+                            + " de la pièce présentée à l'étape suivante et une justification sera demandée." };
+                }
+                return { tone: "ok", icon: "fa-check-circle", title: "Décharge reconnue", short: "Décharge reconnue",
+                    text: "C'est la photocopie de ce chèque, signée par le bénéficiaire." };
+            }
             case "reason":
                 return { tone: "warn", icon: "fa-exclamation-triangle",
                     title: "Le contrôle n'a pas confirmé la décharge", short: "Justification exigée", text: message };

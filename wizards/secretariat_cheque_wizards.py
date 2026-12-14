@@ -222,8 +222,13 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
     recipient_id_number = fields.Char(
         string="Pièce d'identité",
         help="Numéro de la CNI, du passeport ou de la carte professionnelle "
-             "de la personne qui reçoit le chèque. Il figure sur la décharge.")
+             "de la personne qui reçoit le chèque. Il figure sur la décharge : "
+             "laissé vide, il est lu sur la décharge jointe, puis proposé.")
     recipient_phone = fields.Char(string="Téléphone")
+    default_recipient_name = fields.Char(readonly=True)
+    identity_message = fields.Text(
+        readonly=True,
+        help="Ce que l'IA a lu de la pièce d'identité sur la décharge.")
     attachment_ids = fields.Many2many(
         'ir.attachment',
         'secretariat_cheque_confirm_wizard_attachment_rel',
@@ -273,9 +278,11 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
                 "Choisissez seulement des chèques « à remettre » : %s ne le sont "
                 "pas.", ", ".join((deliveries - pending).mapped('name'))))
         beneficiaries = set(pending.mapped('beneficiary'))
+        name = beneficiaries.pop() if len(beneficiaries) == 1 else False
         wizard = self.create({
             'delivery_ids': [(6, 0, pending.ids)],
-            'recipient_name': beneficiaries.pop() if len(beneficiaries) == 1 else False,
+            'recipient_name': name,
+            'default_recipient_name': name,
         })
         return {
             'type': 'ir.actions.act_window',
@@ -308,21 +315,70 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
             'target': 'new',
         }
 
+    def _prefill_identity(self):
+        """Reprend l'identité lue sur la décharge dans les cases laissées
+        vides (ou à leur valeur par défaut). Renvoie True si une case a été
+        remplie : l'assistant est alors rouvert, pour que la secrétaire
+        compare avec la pièce présentée avant de confirmer."""
+        self.ensure_one()
+        check = self.check_id
+        if not check or check.verdict == 'unavailable':
+            self.identity_message = False
+            return False
+        read = check._identity_read(self.delivered_date)
+        filled = False
+        if not (self.recipient_id_number or '').strip() and read['usable']:
+            self.recipient_id_number = read['number_display']
+            filled = True
+        name = (self.recipient_name or '').strip()
+        if read['name'] and read['name_source'] == 'id' \
+                and name in ('', (self.default_recipient_name or '').strip()) \
+                and name != read['name']:
+            self.recipient_name = read['name']
+            filled = True
+        parts = []
+        if read['usable'] or read['name']:
+            parts.append(_(
+                "Lu sur la décharge : %(piece)s%(name)s%(expiry)s.",
+                piece=read['number_display'] or _("numéro illisible"),
+                name=(" — " + read['name']) if read['name'] else "",
+                expiry=_(" (valable jusqu'au %s)", read['expiry']) if read['expiry'] else ""))
+        if read['expired']:
+            parts.append(_("Attention : cette pièce est expirée."))
+        if read['legibility'] == 'poor':
+            parts.append(_("La photocopie de la pièce est peu lisible : relisez chaque caractère."))
+        if filled:
+            parts.append(_("Comparez avec la pièce présentée, corrigez au besoin, "
+                           "puis confirmez."))
+        self.identity_message = "\n".join(parts) or False
+        return filled
+
     def action_confirm(self):
         self.ensure_one()
         files, uploads = self._uploads()
         Check = self.env['secretariat.cheque.discharge.check']
         deliveries = self.delivery_ids
-        deliveries._check_recipient_id_number(self.recipient_id_number)
+        from ..models.secretariat_cheque_delivery import ID_NUMBER_MIN_CHARS
+        from ..models.discharge_reader import id_number_key
         if uploads and Check._ai_active(deliveries):
             # Même règle que l'application mobile : la photo est d'abord lue
-            # et confrontée aux chèques.
+            # et confrontée aux chèques ; l'identité lue est proposée.
             key = ",".join(str(i) for i in sorted(files.ids))
             if not self.check_id or self.check_key != key:
                 self.check_id = Check._create_and_run(
                     deliveries, [(a.name, a.raw, a.mimetype) for a in files],
                     channel='web')
                 self.check_key = key
+                if self._prefill_identity():
+                    self.ai_decision = False
+                    return self._reopen()
+            if len(id_number_key(self.recipient_id_number)) < ID_NUMBER_MIN_CHARS:
+                # Pas d'erreur ici : elle annulerait le contrôle déjà fait.
+                self.ai_decision = False
+                self.identity_message = _(
+                    "Le numéro de la pièce d'identité n'a pas pu être lu sur la "
+                    "décharge : saisissez-le (CNI, passeport…), puis confirmez.")
+                return self._reopen()
             decision = self.check_id._decision(
                 deliveries, id_number=self.recipient_id_number or '')
             self.ai_decision = decision['action']
@@ -339,7 +395,8 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
         else:
             deliveries._confirm_delivery(
                 self.delivered_date, self.recipient_name, self.recipient_id_number,
-                self.recipient_phone, uploads, note=self.note)
+                self.recipient_phone, uploads, note=self.note,
+                identity={'source': 'manual'})
         # Les copies sont rattachées aux remises : les dépôts temporaires
         # de l'assistant n'ont plus d'usage.
         files.unlink()

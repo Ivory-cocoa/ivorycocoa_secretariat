@@ -1,5 +1,7 @@
-/// Remettre un chèque : qui le reçoit → photo de la décharge → contrôle par
-/// l'IA → confirmation.
+/// Remettre un chèque : photo de la décharge → lecture et contrôle par l'IA
+/// → qui le reçoit (prérempli par la pièce d'identité lue sur la décharge,
+/// que la secrétaire compare à la pièce présentée) → confirmation.
+/// Sans réseau, l'identité se saisit à la main et la remise est gardée.
 library;
 
 import 'dart:async';
@@ -19,7 +21,7 @@ import 'delivery_screen.dart' show PhotoViewer;
 import 'theme.dart';
 import 'widgets.dart';
 
-enum _Step { recipient, photo, checking, result, done, saved }
+enum _Step { photo, checking, result, offline, done, saved }
 
 class DeliverFlow extends StatefulWidget {
   const DeliverFlow({
@@ -56,7 +58,13 @@ class _DeliverFlowState extends State<DeliverFlow> {
   final _reason = TextEditingController();
   final _note = TextEditingController();
   late DateTime _date;
-  _Step _step = _Step.recipient;
+  _Step _step = _Step.photo;
+
+  /// Identité lue sur la décharge (null : rien de lu, saisie à la main).
+  IdentityRead? _proposed;
+
+  /// « J'ai comparé avec la pièce présentée ».
+  bool _compared = false;
   final List<_Photo> _photos = [];
   bool _analyzing = false;
   String _uuid = randomId();
@@ -135,10 +143,46 @@ class _DeliverFlowState extends State<DeliverFlow> {
     }
   }
 
-  void _toPhoto() {
-    if (!_form.currentState!.validate()) return;
-    FocusScope.of(context).unfocus();
-    setState(() => _step = _Step.photo);
+  /// Reprend l'identité lue sur la décharge dans les cases encore vides
+  /// (ou encore égales à la lecture précédente).
+  void _applyIdentity(IdentityRead? read) {
+    final previous = _proposed;
+    _proposed = (read != null && read.hasSomething) ? read : null;
+    _compared = false;
+    final next = _proposed;
+    if (next == null) return;
+    if (next.usable &&
+        (_idNumber.text.trim().isEmpty ||
+            _idNumber.text.trim() == previous?.numberDisplay)) {
+      _idNumber.text = next.numberDisplay;
+    }
+    if (next.name.isNotEmpty &&
+        (_name.text.trim().isEmpty || _name.text.trim() == previous?.name)) {
+      _name.text = next.name;
+    }
+  }
+
+  /// Autre photo : ce qui avait été lu de la précédente ne vaut plus ; ce
+  /// que la secrétaire a tapé elle-même reste.
+  void _forgetIdentity() {
+    final previous = _proposed;
+    if (previous != null) {
+      if (_idNumber.text.trim() == previous.numberDisplay) _idNumber.clear();
+      if (_name.text.trim() == previous.name) _name.clear();
+    }
+    _proposed = null;
+    _compared = false;
+  }
+
+  bool _identityValid() {
+    if (!(_form.currentState?.validate() ?? false)) return false;
+    if (_proposed != null && !_compared) {
+      setState(
+        () => _error = 'Comparez avec la pièce présentée, puis cochez la case.',
+      );
+      return false;
+    }
+    return true;
   }
 
   Future<void> _capture({bool scanner = true, bool add = false}) async {
@@ -164,6 +208,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
         }
         _uuid = randomId(); // nouvelles photos = nouvel envoi
         _check = null;
+        _forgetIdentity();
       });
     } finally {
       if (mounted) setState(() => _analyzing = false);
@@ -196,6 +241,8 @@ class _DeliverFlowState extends State<DeliverFlow> {
       setState(() {
         _check = check;
         _step = _Step.result;
+        // L'identité lue sur la décharge préremplit « Qui le reçoit ».
+        _applyIdentity(check.identityRead);
         // Chèques du même bénéficiaire reconnus sur la photo : proposés.
         _extra.addAll(check.suggestedDeliveryIds.where(_knownSibling));
       });
@@ -203,7 +250,13 @@ class _DeliverFlowState extends State<DeliverFlow> {
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isNetwork) {
-        await _keep(photos: photos);
+        if (widget.draft != null || _recipient.idNumber.isNotEmpty) {
+          await _keep(photos: photos);
+        } else {
+          // Pas de réseau : la décharge ne peut pas être lue maintenant.
+          // L'identité se saisit à la main, puis la remise est gardée.
+          setState(() => _step = _Step.offline);
+        }
       } else {
         setState(() {
           _error = e.message;
@@ -213,6 +266,13 @@ class _DeliverFlowState extends State<DeliverFlow> {
     } finally {
       _ticker?.cancel();
     }
+  }
+
+  Future<void> _keepOffline() async {
+    setState(() => _error = null);
+    if (!_identityValid()) return;
+    FocusScope.of(context).unfocus();
+    await _keep(photos: [for (final p in _photos) p.report.upload]);
   }
 
   bool _knownSibling(int id) => widget.siblings.any((s) => s.id == id);
@@ -231,22 +291,34 @@ class _DeliverFlowState extends State<DeliverFlow> {
   }
 
   Future<void> _confirm() async {
-    final check = _check!;
     final api = AppScope.of(context).api;
-    final needsReason = check.decision == Decision.reason;
-    if (needsReason && _reason.text.trim().length < 10) {
-      setState(
-        () => _error =
-            'Expliquez en une phrase (10 caractères au moins) '
-            'pourquoi vous confirmez malgré le contrôle.',
-      );
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
+    setState(() => _error = null);
+    if (!_identityValid()) return;
+    FocusScope.of(context).unfocus();
+    setState(() => _busy = true);
     try {
+      // La pièce validée est confrontée à celle lue sur la décharge : la
+      // décision finale (justification ou non) en tient compte.
+      final check = await api.check(
+        _check!.id,
+        _ids,
+        idNumber: _recipient.idNumber,
+      );
+      if (!mounted) return;
+      setState(() => _check = check);
+      final needsReason = check.decision == Decision.reason;
+      if (check.decision == Decision.retake ||
+          check.decision == Decision.blocked) {
+        return;
+      }
+      if (needsReason && _reason.text.trim().length < 10) {
+        setState(
+          () => _error =
+              'Expliquez en une phrase (10 caractères au moins) '
+              'pourquoi vous confirmez malgré le contrôle.',
+        );
+        return;
+      }
       final result = await api.confirm(
         checkId: check.id,
         deliveryIds: _ids,
@@ -263,7 +335,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
       });
     } on ApiException catch (e) {
       if (e.isNetwork) {
-        await _keep(checkId: check.id);
+        await _keep(checkId: _check!.id);
       } else {
         setState(() => _error = e.message);
       }
@@ -301,22 +373,24 @@ class _DeliverFlowState extends State<DeliverFlow> {
   Widget build(BuildContext context) {
     final finished = _step == _Step.done || _step == _Step.saved;
     return PopScope(
-      canPop: finished || _step == _Step.recipient,
+      canPop: finished || _step == _Step.photo,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
         if (_step == _Step.checking) return; // attendre la réponse
-        if (_step == _Step.photo) {
-          setState(() => _step = _Step.recipient);
-        } else if (_step == _Step.result) {
-          setState(() => _step = _Step.photo);
+        if (_step == _Step.result || _step == _Step.offline) {
+          setState(() {
+            _error = null;
+            _step = _Step.photo;
+          });
         }
       },
       child: Scaffold(
         appBar: AppBar(
           title: Text(switch (_step) {
-            _Step.recipient => '1/3 · Qui reçoit le chèque ?',
-            _Step.photo => '2/3 · Photo de la décharge',
-            _Step.checking || _Step.result => '3/3 · Contrôle de la décharge',
+            _Step.photo => '1/3 · Photo de la décharge',
+            _Step.checking => '2/3 · Lecture de la décharge',
+            _Step.result => '3/3 · Contrôle et identité',
+            _Step.offline => 'Sans réseau · Identité',
             _Step.done => 'Remise enregistrée',
             _Step.saved => 'Remise gardée',
           }),
@@ -328,8 +402,8 @@ class _DeliverFlowState extends State<DeliverFlow> {
             child: KeyedSubtree(
               key: ValueKey(_step),
               child: switch (_step) {
-                _Step.recipient => _recipientStep(),
                 _Step.photo => _photoStep(),
+                _Step.offline => _offlineStep(),
                 _Step.checking => _checkingStep(),
                 _Step.result => _resultStep(),
                 _Step.done => _doneStep(),
@@ -400,10 +474,168 @@ class _DeliverFlowState extends State<DeliverFlow> {
           child: Banner2(tone: Tone.danger, title: _error!),
         );
 
-  // --- 1. Destinataire --------------------------------------------------
-  Widget _recipientStep() {
+  // --- Qui reçoit le chèque (prérempli par la lecture de la décharge) -----
+  Widget _originChip(String text, Tone tone) {
+    final (bg, fg) = context.tone(tone);
+    return Container(
+      margin: const EdgeInsets.only(top: 4, bottom: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+
+  List<Widget> _identityFields() {
     final first =
         _d.emissionDate ?? DateTime.now().subtract(const Duration(days: 365));
+    final read = _proposed;
+    final idRead = (read != null && read.usable) ? read.numberDisplay : '';
+    final idTyped = _idNumber.text.trim();
+    final nameTyped = _name.text.trim();
+    return [
+      if (read != null) ...[
+        Banner2(
+          tone: Tone.info,
+          icon: Icons.badge_outlined,
+          title: 'Lu sur la décharge',
+          body:
+              '${[if (read.numberDisplay.isNotEmpty) read.numberDisplay, if (read.name.isNotEmpty) read.name, if (read.expiry.isNotEmpty) 'valable jusqu’au ${read.expiry}'].join(' · ')}\n'
+              'Comparez avec la pièce que la personne vous présente '
+              'et corrigez ce qui a été mal lu.',
+        ),
+        if (read.expired) ...[
+          const SizedBox(height: 8),
+          Banner2(
+            tone: Tone.danger,
+            icon: Icons.event_busy,
+            title: 'Pièce expirée depuis le ${read.expiry}',
+            body: 'La remise reste possible : ce sera noté sur la fiche.',
+          ),
+        ],
+        if (read.legibility == 'poor') ...[
+          const SizedBox(height: 8),
+          const Banner2(
+            tone: Tone.warning,
+            title: 'Photocopie de la pièce peu lisible',
+            body: 'Relisez chaque caractère du numéro et du nom.',
+          ),
+        ],
+        const SizedBox(height: 14),
+      ],
+      TextFormField(
+        controller: _name,
+        textCapitalization: TextCapitalization.words,
+        textInputAction: TextInputAction.next,
+        onChanged: (_) => setState(() {}),
+        decoration: const InputDecoration(
+          labelText: 'Nom et prénoms *',
+          helperText: 'La personne présente, qui signe la décharge',
+          prefixIcon: Icon(Icons.person),
+        ),
+        validator: (v) => (v ?? '').trim().length < 3
+            ? 'Indiquez à qui le chèque est remis.'
+            : null,
+      ),
+      if (read != null && read.name.isNotEmpty && nameTyped.isNotEmpty)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: nameTyped == read.name
+              ? _originChip(
+                  read.nameSource == 'id'
+                      ? 'lu sur la pièce'
+                      : 'lu sur la décharge (manuscrit)',
+                  Tone.success,
+                )
+              : _originChip('modifié', Tone.warning),
+        ),
+      const SizedBox(height: 14),
+      TextFormField(
+        controller: _idNumber,
+        textCapitalization: TextCapitalization.characters,
+        textInputAction: TextInputAction.next,
+        onChanged: (_) => setState(() {}),
+        decoration: InputDecoration(
+          labelText: 'N° de pièce d’identité *',
+          helperText: idRead.isEmpty
+              ? 'Recopié de la pièce présentée (CNI, passeport…)'
+              : 'Lu sur la photocopie : vérifiez-le sur la pièce',
+          helperMaxLines: 2,
+          prefixIcon: const Icon(Icons.badge_outlined),
+        ),
+        validator: (v) =>
+            (v ?? '').replaceAll(RegExp(r'[^0-9A-Za-z]'), '').length < 5
+            ? 'Indiquez le numéro de sa pièce d’identité.'
+            : null,
+      ),
+      if (idTyped.isNotEmpty)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: idRead.isEmpty
+              ? _originChip('saisi à la main', Tone.neutral)
+              : idTyped == idRead
+              ? _originChip('lu sur la décharge', Tone.success)
+              : _originChip('corrigé', Tone.warning),
+        ),
+      const SizedBox(height: 14),
+      TextFormField(
+        controller: _phone,
+        keyboardType: TextInputType.phone,
+        decoration: const InputDecoration(
+          labelText: 'Téléphone',
+          prefixIcon: Icon(Icons.phone_outlined),
+        ),
+      ),
+      const SizedBox(height: 14),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.event),
+        title: const Text('Remis le'),
+        subtitle: Text(dayLong(_date)),
+        trailing: const Icon(Icons.edit_calendar),
+        onTap: () async {
+          final picked = await showDatePicker(
+            context: context,
+            initialDate: _date,
+            firstDate: first.isAfter(DateTime.now()) ? DateTime.now() : first,
+            lastDate: DateTime.now(),
+            helpText: 'Date de remise',
+          );
+          if (picked != null) setState(() => _date = picked);
+        },
+      ),
+      TextField(
+        controller: _note,
+        maxLines: 2,
+        decoration: const InputDecoration(
+          labelText: 'Observations (facultatif)',
+          prefixIcon: Icon(Icons.notes),
+        ),
+      ),
+      if (read != null)
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          value: _compared,
+          onChanged: (v) => setState(() {
+            _compared = v == true;
+            if (_compared) _error = null;
+          }),
+          title: const Text(
+            'J’ai comparé ces informations avec la pièce '
+            'd’identité présentée.',
+          ),
+        ),
+    ];
+  }
+
+  // --- Sans réseau : identité saisie à la main, remise gardée ------------
+  Widget _offlineStep() {
     return Column(
       children: [
         Expanded(
@@ -413,83 +645,33 @@ class _DeliverFlowState extends State<DeliverFlow> {
               padding: const EdgeInsets.all(16),
               children: [
                 _chequeSummary(),
+                const SizedBox(height: 12),
+                const Banner2(
+                  tone: Tone.info,
+                  icon: Icons.cloud_off,
+                  title: 'Pas de réseau : la décharge sera lue plus tard',
+                  body:
+                      'Saisissez le nom et la pièce d’identité de la personne. '
+                      'La remise est gardée sur le téléphone et partira toute '
+                      'seule dès que le réseau revient.',
+                ),
                 const SizedBox(height: 16),
-                TextFormField(
-                  controller: _name,
-                  textCapitalization: TextCapitalization.words,
-                  textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(
-                    labelText: 'Nom et prénoms *',
-                    helperText: 'La personne présente, qui signe la décharge',
-                    prefixIcon: Icon(Icons.person),
-                  ),
-                  validator: (v) => (v ?? '').trim().length < 3
-                      ? 'Indiquez à qui le chèque est remis.'
-                      : null,
-                ),
-                const SizedBox(height: 14),
-                TextFormField(
-                  controller: _idNumber,
-                  textCapitalization: TextCapitalization.characters,
-                  textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(
-                    labelText: 'N° de pièce d’identité *',
-                    helperText: 'Recopié de sa pièce, comparé à la photocopie',
-                    helperMaxLines: 2,
-                    prefixIcon: Icon(Icons.badge_outlined),
-                  ),
-                  validator: (v) =>
-                      (v ?? '').replaceAll(RegExp(r'[^0-9A-Za-z]'), '').length <
-                          5
-                      ? 'Indiquez le numéro de sa pièce d’identité.'
-                      : null,
-                ),
-                const SizedBox(height: 14),
-                TextFormField(
-                  controller: _phone,
-                  keyboardType: TextInputType.phone,
-                  decoration: const InputDecoration(
-                    labelText: 'Téléphone',
-                    prefixIcon: Icon(Icons.phone_outlined),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.event),
-                  title: const Text('Remis le'),
-                  subtitle: Text(dayLong(_date)),
-                  trailing: const Icon(Icons.edit_calendar),
-                  onTap: () async {
-                    final picked = await showDatePicker(
-                      context: context,
-                      initialDate: _date,
-                      firstDate: first.isAfter(DateTime.now())
-                          ? DateTime.now()
-                          : first,
-                      lastDate: DateTime.now(),
-                      helpText: 'Date de remise',
-                    );
-                    if (picked != null) setState(() => _date = picked);
-                  },
-                ),
-                TextField(
-                  controller: _note,
-                  maxLines: 2,
-                  decoration: const InputDecoration(
-                    labelText: 'Observations (facultatif)',
-                    prefixIcon: Icon(Icons.notes),
-                  ),
-                ),
+                ..._identityFields(),
+                _errorBanner(),
               ],
             ),
           ),
         ),
         _bottom([
           FilledButton.icon(
-            onPressed: _toPhoto,
-            icon: const Icon(Icons.document_scanner_outlined),
-            label: const Text('Photographier la décharge'),
+            onPressed: _keepOffline,
+            icon: const Icon(Icons.cloud_upload_outlined),
+            label: const Text('Garder la remise'),
+          ),
+          OutlinedButton.icon(
+            onPressed: _send,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Réessayer l’envoi'),
           ),
         ]),
       ],
@@ -544,7 +726,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
             FilledButton.icon(
               onPressed: _analyzing || blocking ? null : _send,
               icon: const Icon(Icons.auto_awesome),
-              label: const Text('Faire contrôler la décharge'),
+              label: const Text('Lire et contrôler la décharge'),
             ),
             Row(
               children: [
@@ -685,8 +867,8 @@ class _DeliverFlowState extends State<DeliverFlow> {
             const SizedBox(height: 8),
             Text(
               'Elle vérifie que la photocopie du chèque n° ${_d.checkNumber} '
-              'et celle de sa pièce d’identité figurent sur la décharge, et '
-              'qu’elle est signée.',
+              'figure sur la décharge et qu’elle est signée, puis elle lit '
+              'la pièce d’identité : vous n’aurez qu’à vérifier.',
               textAlign: TextAlign.center,
               style: TextStyle(color: context.colors.onSurfaceVariant),
             ),
@@ -731,6 +913,19 @@ class _DeliverFlowState extends State<DeliverFlow> {
         body:
             'Vous pouvez confirmer : la décharge sera contrôlée automatiquement plus tard.',
       ),
+      // Chèque et signature reconnus, mais pièce d'identité non lue : une
+      // justification sera exigée, on ne montre pas un résultat tout vert.
+      Decision.confirm
+          when check.identityRead != null && !check.identityRead!.usable =>
+        Banner2(
+          tone: Tone.warning,
+          icon: Icons.badge_outlined,
+          title: 'Chèque et signature reconnus, pièce d’identité non lue',
+          body:
+              '${check.identityRead!.seen ? 'Le numéro de la pièce est illisible sur la photocopie.' : 'La photocopie de la pièce d’identité n’apparaît pas sur la décharge.'}\n'
+              'Reprenez la photo avec une photocopie complète. Sinon, saisissez le '
+              'numéro de la pièce présentée : une justification sera demandée.',
+        ),
       Decision.confirm => Banner2(
         tone: Tone.success,
         title: 'Décharge reconnue',
@@ -772,60 +967,74 @@ class _DeliverFlowState extends State<DeliverFlow> {
     return Column(
       children: [
         Expanded(
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              _chequeSummary(),
-              const SizedBox(height: 12),
-              banner,
-              if (line != null &&
-                  decision != Decision.skip &&
-                  !check.aiUnavailable) ...[
+          child: Form(
+            key: _form,
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                _chequeSummary(),
                 const SizedBox(height: 12),
-                _Criteria(line: line, signature: check.signatureState),
-              ],
-              if (suggested.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                Text(
-                  'La décharge porte aussi :',
-                  style: context.text.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                for (final s in suggested)
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: _extra.contains(s.id),
-                    title: Text(
-                      'Chèque n° ${s.checkNumber} — ${deliveryAmount(s)}',
+                banner,
+                if (line != null &&
+                    decision != Decision.skip &&
+                    !check.aiUnavailable) ...[
+                  const SizedBox(height: 12),
+                  _Criteria(line: line, signature: check.signatureState),
+                ],
+                if (suggested.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    'La décharge porte aussi :',
+                    style: context.text.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
                     ),
-                    subtitle: const Text('Le remettre en même temps'),
-                    onChanged: _busy
-                        ? null
-                        : (v) {
-                            setState(
-                              () => v == true
-                                  ? _extra.add(s.id)
-                                  : _extra.remove(s.id),
-                            );
-                            _refreshDecision();
-                          },
                   ),
-              ],
-              if (decision == Decision.reason) ...[
-                const SizedBox(height: 16),
-                TextField(
-                  controller: _reason,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'Justification *',
-                    hintText:
-                        'Ex. photocopie agrafée au verso, numéro vérifié à l’œil',
+                  for (final s in suggested)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: _extra.contains(s.id),
+                      title: Text(
+                        'Chèque n° ${s.checkNumber} — ${deliveryAmount(s)}',
+                      ),
+                      subtitle: const Text('Le remettre en même temps'),
+                      onChanged: _busy
+                          ? null
+                          : (v) {
+                              setState(
+                                () => v == true
+                                    ? _extra.add(s.id)
+                                    : _extra.remove(s.id),
+                              );
+                              _refreshDecision();
+                            },
+                    ),
+                ],
+                if (canConfirm) ...[
+                  const SizedBox(height: 20),
+                  Text(
+                    'Qui reçoit le chèque ?',
+                    style: context.text.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
-                ),
+                  const SizedBox(height: 10),
+                  ..._identityFields(),
+                ],
+                if (decision == Decision.reason) ...[
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: _reason,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      labelText: 'Justification *',
+                      hintText:
+                          'Ex. photocopie agrafée au verso, numéro vérifié à l’œil',
+                    ),
+                  ),
+                ],
+                _errorBanner(),
               ],
-              _errorBanner(),
-            ],
+            ),
           ),
         ),
         _bottom([
@@ -851,6 +1060,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
                     _photos.clear();
                     _check = null;
                     _error = null;
+                    _forgetIdentity();
                     _step = _Step.photo;
                   }),
             icon: const Icon(Icons.replay),

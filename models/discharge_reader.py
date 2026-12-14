@@ -25,6 +25,7 @@ Paramètres système (écran « Contrôle des décharges ») :
 """
 
 import base64
+import datetime
 import difflib
 import json
 import logging
@@ -66,6 +67,16 @@ SIGNATURE_STATES = ('handwritten', 'unclear', 'copied', 'none')
 #: Pièce d'identité photocopiée sur la décharge.
 ID_DOCUMENT_KINDS = ('cni', 'passport', 'consular_card', 'residence_card',
                      'driving_licence', 'professional_card', 'other', 'none')
+#: Libellés des types de pièce, tels que la secrétaire les lit et les choisit.
+ID_KIND_LABELS = {
+    'cni': "CNI",
+    'passport': "Passeport",
+    'consular_card': "Carte consulaire",
+    'residence_card': "Carte de séjour",
+    'driving_licence': "Permis de conduire",
+    'professional_card': "Carte professionnelle",
+    'other': "Autre pièce",
+}
 PHOTO_ISSUES = ('blurry', 'too_dark', 'glare', 'cropped', 'skewed', 'too_far',
                 'shadow', 'low_contrast')
 
@@ -249,7 +260,12 @@ carte, par exemple « CI001234567 », pas le NNI) recopié caractère par \
 caractère ; « surname », « given_names » : nom et prénoms imprimés ; \
 « expiry_date » : date d'expiration (jj/mm/aaaa si possible) ; \
 « legibility » : lisibilité de la pièce. La ligne magnétique et le numéro du \
-chèque ne sont pas une pièce d'identité ;
+chèque ne sont pas une pièce d'identité. Le numéro, le nom et les prénoms de \
+la pièce sont REPRIS TELS QUELS sur la fiche de remise : recopie exactement \
+ce qui est imprimé (ne complète pas un caractère masqué ou flou, ne corrige \
+pas une orthographe), mets "" pour une valeur que tu ne peux pas lire, et \
+« legibility » = « poor » dès qu'un caractère du numéro ou du nom est \
+incertain ;
 - « photo_issues » : défauts de la photo qui gênent la lecture ;
 - « overall_legibility » : lisibilité de l'ensemble ;
 - « comments » : une ou deux phrases sur ce qui gêne ou étonne (ratures, \
@@ -557,6 +573,83 @@ def id_number_key(value):
     while words and words[0] in _ID_TYPE_WORDS:
         words.pop(0)
     return ''.join(words)
+
+
+#: Premier mot d'un numéro saisi « CNI CI0012345 » → type de pièce.
+_ID_KIND_BY_WORD = {
+    'CNI': 'cni', 'PASSEPORT': 'passport', 'PASSPORT': 'passport',
+    'CONSULAIRE': 'consular_card', 'SEJOUR': 'residence_card',
+    'RESIDENT': 'residence_card', 'PERMIS': 'driving_licence',
+    'PROFESSIONNELLE': 'professional_card',
+}
+
+
+def id_kind_from_text(value):
+    """Type de pièce annoncé en tête d'un numéro saisi (« Passeport 20AB1234 »,
+    « Carte consulaire 123 »), ou '' si rien ne le dit."""
+    value = unicodedata.normalize('NFKD', value or '')
+    value = ''.join(c for c in value if not unicodedata.combining(c)).upper()
+    for word in re.findall(r'[A-Z]+', value)[:3]:
+        if word in _ID_KIND_BY_WORD:
+            return _ID_KIND_BY_WORD[word]
+    return ''
+
+
+def id_number_display(kind, number):
+    """« CNI CI0012345 » : le numéro précédé du type, comme on l'écrit."""
+    number = (number or '').strip()
+    if not number:
+        return ''
+    if id_kind_from_text(number):
+        return number
+    label = ID_KIND_LABELS.get(kind)
+    return "%s %s" % (label, number) if label and kind != 'other' else number
+
+
+def parse_date(text):
+    """« 12/05/2030 », « 12.05.2030 », « 2030-05-12 », « 12 05 30 » →
+    ``datetime.date`` ; None si la date n'est pas lisible sans deviner."""
+    text = (text or '').strip()
+    match = re.search(r'(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})', text)
+    if match:
+        year, month, day = (int(g) for g in match.groups())
+    else:
+        match = re.search(r'(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4}|\d{2})(?!\d)', text)
+        if not match:
+            return None
+        day, month, year = (int(g) for g in match.groups())
+        if year < 100:
+            year += 2000
+    try:
+        return datetime.date(year, month, day)
+    except ValueError:
+        return None
+
+
+def identity_proposal(result):
+    """Identité de la personne qui reçoit le chèque, telle que la décharge
+    la porte : la photocopie de sa pièce d'abord (type, numéro, nom, date
+    d'expiration), à défaut ce qu'elle a écrit à la main. Sert à PRÉREMPLIR
+    la remise ; la secrétaire compare à la pièce présentée et corrige."""
+    result = result or {}
+    doc = result.get('id_document') or {}
+    seen = bool(doc.get('present'))
+    number, id_name, _seen = id_document_reading(result)
+    written = (result.get('recipient_name_written') or '').strip()
+    kind = doc.get('kind') if seen and doc.get('kind') in ID_KIND_LABELS else ''
+    return {
+        'seen': seen,
+        'kind': kind,
+        'number': (number or '').strip(),
+        # Le numéro vient-il de la photocopie de la pièce, ou de la main ?
+        'number_source': ('id' if seen and (doc.get('number') or '').strip()
+                          else 'written' if (number or '').strip() else ''),
+        'name': id_name.strip() or written,
+        'name_source': 'id' if id_name.strip() else ('written' if written else ''),
+        'name_written': written,
+        'expiry': (doc.get('expiry_date') or '').strip() if seen else '',
+        'legibility': doc.get('legibility') if seen and doc.get('legibility') in LEGIBILITY else '',
+    }
 
 
 def id_document_reading(result):

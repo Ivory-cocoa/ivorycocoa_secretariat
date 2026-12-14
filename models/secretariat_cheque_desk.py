@@ -122,6 +122,8 @@ class SecretariatChequeDesk(models.AbstractModel):
             'destinations': result,
             'delivered_today': delivered_today,
             'ai_configured': bool(discharge_reader.get_config(self.env)[0]),
+            'id_kinds': [{'key': key, 'label': label}
+                         for key, label in discharge_reader.ID_KIND_LABELS.items()],
             'limits': {
                 'max_files': discharge_reader.MAX_FILES,
                 'max_file_mb': MAX_FILE_BYTES // (1024 * 1024),
@@ -295,8 +297,12 @@ class SecretariatChequeDesk(models.AbstractModel):
 
     @api.model
     def desk_check(self, delivery_ids, files, id_number=None):
-        """Lit la décharge par l'IA et la confronte aux chèques choisis, et
-        à la pièce d'identité saisie (``id_number``)."""
+        """Lit la décharge par l'IA et la confronte aux chèques choisis.
+
+        La réponse porte ``identity_read`` : l'identité de la personne qui
+        reçoit le chèque, lue sur la photocopie de sa pièce — le guichet en
+        préremplit l'étape « Qui le reçoit ». ``id_number`` (facultatif) :
+        pièce déjà saisie, confrontée à celle lue."""
         self._check_desk_access()
         deliveries = self._deliveries(delivery_ids)
         decoded = self._decode_files(files)
@@ -351,6 +357,7 @@ class SecretariatChequeDesk(models.AbstractModel):
             raise UserError(_("Date de remise invalide."))
         recipient_name = (values.get('recipient_name') or '').strip()
         id_number = (values.get('recipient_id_number') or '').strip() or False
+        id_kind = (values.get('recipient_id_kind') or '').strip() or False
         phone = (values.get('recipient_phone') or '').strip() or False
         note = (values.get('note') or '').strip() or False
         Check = self.env['secretariat.cheque.discharge.check']
@@ -360,7 +367,8 @@ class SecretariatChequeDesk(models.AbstractModel):
             result = check._confirm(
                 deliveries, delivered_date, recipient_name,
                 recipient_id_number=id_number, recipient_phone=phone,
-                reason=values.get('reason') or False, note=note)
+                reason=values.get('reason') or False, note=note,
+                recipient_id_kind=id_kind)
         else:
             uploads = [(name, base64.b64encode(raw), mimetype)
                        for name, raw, mimetype in self._decode_files(values.get('files'))]
@@ -369,7 +377,8 @@ class SecretariatChequeDesk(models.AbstractModel):
                 # d'abord par le contrôle.
                 raise UserError(_("Faites d'abord contrôler la décharge (étape « Contrôle »)."))
             deliveries._confirm_delivery(
-                delivered_date, recipient_name, id_number, phone, uploads, note=note)
+                delivered_date, recipient_name, id_number, phone, uploads, note=note,
+                identity={'kind': id_kind, 'source': 'manual'})
         deliveries.invalidate_recordset()
         return {
             **result,

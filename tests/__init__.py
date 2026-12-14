@@ -14,4 +14,5 @@ from . import test_feature_access
 from . import test_discharge_ai
 from . import test_mobile_api
 from . import test_cheque_desk
+from . import test_identity_from_scan
 from . import test_client_ip

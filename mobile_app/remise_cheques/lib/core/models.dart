@@ -73,6 +73,9 @@ class Me {
         for (final d in (j['destinations'] as List? ?? const []))
           Destination.fromJson(d as Map<String, dynamic>),
       ],
+      alertOnly = [
+        for (final n in (j['alert_only'] as List? ?? const [])) _s(n),
+      ],
       deliveredToday = _i(j['delivered_today']),
       toReview = _i(j['to_review']),
       aiConfigured = _b(j['ai_configured']),
@@ -82,6 +85,10 @@ class Me {
   final AppUser user;
   final String company;
   final List<Destination> destinations;
+
+  /// Destinations dont la personne reçoit les relances sans en être
+  /// secrétaire (vide dès qu'elle est secrétaire d'au moins une destination).
+  final List<String> alertOnly;
   final int deliveredToday;
   final int toReview;
   final bool aiConfigured;

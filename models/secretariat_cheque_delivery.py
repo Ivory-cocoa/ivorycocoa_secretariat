@@ -36,6 +36,7 @@ MANAGER_GROUP = 'ivorycocoa_secretariat.group_secretariat_manager'
 #: par la synchronisation avec le chèque.
 PROTECTED_FIELDS = {
     'check_id', 'destination_id', 'state', 'auto_cancelled', 'cancel_reason',
+    'tracking_forced',
     'received_date', 'received_by_id', 'delivered_date', 'delivered_by_id',
     'delivery_recorded_on', 'recipient_name', 'recipient_id_number',
     'recipient_id_kind', 'recipient_id_expiry', 'recipient_id_source',
@@ -152,6 +153,7 @@ class SecretariatChequeDelivery(models.Model):
         [
             ('to_deliver', "À remettre"),
             ('delivered', "Remis"),
+            ('untracked', "Avant le suivi"),
             ('cancelled', "Sans objet"),
         ],
         string="Statut",
@@ -170,6 +172,13 @@ class SecretariatChequeDelivery(models.Model):
              "brouillon, destination retirée) : elle revient d'elle-même "
              "« à remettre » si le chèque est de nouveau émis.")
     cancel_reason = fields.Char(string="Motif", readonly=True)
+    tracking_forced = fields.Boolean(
+        string="Suivi malgré la date de début",
+        readonly=True,
+        copy=False,
+        help="Chèque émis avant la date de début du suivi de sa destination, "
+             "mais repris dans le suivi par le Responsable (ou déjà passé par "
+             "une remise) : la date de début ne le concerne plus.")
 
     received_date = fields.Datetime(
         string="Reçu au secrétariat le", readonly=True, tracking=True,
@@ -770,8 +779,13 @@ class SecretariatChequeDelivery(models.Model):
         old = _("remis le %(date)s à %(recipient)s",
                 date=format_date(self.env, self.delivered_date),
                 recipient=self.recipient_name or "?")
+        start = self.destination_id.tracking_start_date
         trusted.write({
             'state': 'to_deliver',
+            # Déjà passé par une remise : il reste suivi, même émis avant la
+            # date de début de sa destination.
+            'tracking_forced': self.tracking_forced or bool(
+                start and self.emission_date and self.emission_date < start),
             'delivered_date': False,
             'delivered_by_id': False,
             'delivery_recorded_on': False,
@@ -838,7 +852,7 @@ class SecretariatChequeDelivery(models.Model):
                 continue
             if not delivery:
                 continue
-            if delivery.state == 'to_deliver':
+            if delivery.state in ('to_deliver', 'untracked'):
                 if check.state == 'cancelled':
                     reason = _("Chèque annulé")
                 elif not destination:
@@ -856,6 +870,7 @@ class SecretariatChequeDelivery(models.Model):
                   and not delivery.anomaly_notified):
                 delivery.write({'anomaly_notified': True})
                 delivery._schedule_anomaly_activity()
+        created = Delivery
         if to_create:
             created = Delivery.create(to_create)
             for delivery in created:
@@ -867,6 +882,69 @@ class SecretariatChequeDelivery(models.Model):
                            amount=format_amount(self.env, delivery.amount,
                                                 delivery.currency_id)),
                     subtype_xmlid='mail.mt_note')
+        # Création, retour « à remettre », changement de destination ou de
+        # date d'émission : la date de début du suivi s'applique à nouveau.
+        (existing | created)._apply_tracking_start()
+
+    # ------------------------------------------------------------------
+    # Date de début du suivi de la destination
+    # ------------------------------------------------------------------
+    def _before_tracking_start(self):
+        """Émis avant la date de début du suivi de sa destination, et non
+        repris à la main par le Responsable."""
+        self.ensure_one()
+        start = self.destination_id.tracking_start_date
+        return bool(start and self.emission_date and self.emission_date < start
+                    and not self.tracking_forced)
+
+    def _apply_tracking_start(self):
+        """Range « avant le suivi » les chèques à remettre émis avant la date
+        de début de leur destination, et ramène « à remettre » ceux qui n'ont
+        plus de raison d'y être (date reculée ou effacée, chèque réadressé).
+
+        Ne touche jamais un chèque remis ou sans objet. Sans effet si rien ne
+        change : peut être rejouée à volonté."""
+        trusted = self._trusted()
+        aside = trusted.filtered(
+            lambda d: d.state == 'to_deliver' and d._before_tracking_start())
+        back = trusted.filtered(
+            lambda d: d.state == 'untracked' and not d._before_tracking_start())
+        if aside:
+            aside.write({'state': 'untracked'})
+            aside._clear_alert_activities()
+            for delivery in aside:
+                delivery.message_post(
+                    body=_("Chèque émis le %(date)s, avant le début du suivi de "
+                           "%(destination)s (%(start)s) : il n'est pas à remettre "
+                           "dans Odoo.",
+                           date=format_date(self.env, delivery.emission_date),
+                           destination=delivery.destination_id.name,
+                           start=format_date(
+                               self.env, delivery.destination_id.tracking_start_date)),
+                    subtype_xmlid='mail.mt_note')
+        if back:
+            back.write({'state': 'to_deliver'})
+            for delivery in back:
+                delivery.message_post(
+                    body=_("Chèque repris dans le suivi : il est à remettre."),
+                    subtype_xmlid='mail.mt_note')
+        return aside, back
+
+    def action_force_tracking(self):
+        """Le Responsable reprend dans le suivi un chèque émis avant la date
+        de début (bénéficiaire qui se présente enfin, par exemple)."""
+        if not (self.env.su or self.env.user.has_group(MANAGER_GROUP)
+                or self.env.user.has_group('base.group_system')):
+            raise AccessError(_(
+                "Seul le Responsable du secrétariat reprend dans le suivi un "
+                "chèque émis avant la date de début."))
+        self.check_access_rule('read')
+        todo = self._trusted().filtered(lambda d: d.state == 'untracked')
+        if not todo:
+            raise UserError(_("Ce chèque n'est pas « avant le suivi »."))
+        todo.write({'tracking_forced': True})
+        todo._apply_tracking_start()
+        return True
 
     # ------------------------------------------------------------------
     # Contrôle de la décharge par l'IA

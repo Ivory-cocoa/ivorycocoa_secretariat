@@ -475,7 +475,20 @@ class _Summary extends StatelessWidget {
             me.destinations.map((d) => d.name).join(' · '),
             style: TextStyle(color: context.colors.onSurfaceVariant),
           ),
-        if (me.destinations.isEmpty)
+        if (me.destinations.isEmpty && me.alertOnly.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Banner2(
+              tone: Tone.warning,
+              title: 'Relances seulement',
+              body:
+                  'Vous recevez les relances de ${me.alertOnly.join(', ')}, '
+                  'mais vous n’êtes pas parmi ses secrétaires : vous ne voyez '
+                  'donc pas ses chèques. Demandez au Responsable du secrétariat '
+                  'de vous inscrire dans « Secrétaires qui remettent les chèques ».',
+            ),
+          ),
+        if (me.destinations.isEmpty && me.alertOnly.isEmpty)
           const Padding(
             padding: EdgeInsets.only(top: 8),
             child: Banner2(

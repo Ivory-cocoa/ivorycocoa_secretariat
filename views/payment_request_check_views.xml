@@ -112,6 +112,8 @@
                         domain="[('secretariat_delivery_state', '=', 'to_deliver')]"/>
                 <filter name="secretariat_delivered" string="Remis par le secrétariat"
                         domain="[('secretariat_delivery_state', '=', 'delivered')]"/>
+                <filter name="secretariat_untracked" string="Émis avant le suivi du secrétariat"
+                        domain="[('secretariat_delivery_state', '=', 'untracked')]"/>
                 <separator/>
                 <filter name="secretariat_without_destination" string="Sans destination"
                         domain="[('secretariat_destination_id', '=', False)]"/>

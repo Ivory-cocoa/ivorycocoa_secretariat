@@ -18,7 +18,7 @@ from markupsafe import Markup
 
 from odoo import _, api, fields, models
 from odoo.tools import format_amount, format_date
-from odoo.exceptions import ValidationError
+from odoo.exceptions import AccessError, ValidationError
 
 
 class SecretariatChequeDestination(models.Model):
@@ -101,6 +101,21 @@ class SecretariatChequeDestination(models.Model):
              "Décoché : les chèques restent visibles, la remise peut être "
              "confirmée sans décharge et aucune relance n'est envoyée.",
     )
+    tracking_start_date = fields.Date(
+        string="Suivre les chèques émis à partir du",
+        tracking=True,
+        copy=False,
+        help="Les chèques de cette destination émis AVANT cette date sont "
+             "rangés « avant le suivi » : ils ne figurent ni au guichet, ni "
+             "dans les compteurs, ni dans les relances, et la secrétaire n'a "
+             "pas à les remettre dans Odoo (ils ont été remis à l'ancienne "
+             "manière). Vide : tous les chèques sont suivis.\n"
+             "Seul le Responsable du secrétariat ou un administrateur système "
+             "fixe cette date. Elle peut être changée : les chèques concernés "
+             "reviennent « à remettre » ou passent « avant le suivi ».",
+    )
+    untracked_count = fields.Integer(
+        string="Avant le suivi", compute='_compute_counts')
     alert_days = fields.Integer(
         string="Alerte après (jours)",
         default=3,
@@ -202,9 +217,13 @@ class SecretariatChequeDestination(models.Model):
             [('destination_id', 'in', self.ids), ('state', '=', 'to_deliver'),
              ('alert_level', 'in', ('alert', 'critical'))],
             ['destination_id'], ['__count']))
+        untracked = dict(Delivery._read_group(
+            [('destination_id', 'in', self.ids), ('state', '=', 'untracked')],
+            ['destination_id'], ['__count']))
         for record in self:
             record.pending_count = pending.get(record, 0)
             record.overdue_count = overdue.get(record, 0)
+            record.untracked_count = untracked.get(record, 0)
 
     @api.depends('partner_ids')
     def _compute_partner_count(self):
@@ -273,15 +292,66 @@ class SecretariatChequeDestination(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
+        if any(vals.get('tracking_start_date') for vals in vals_list):
+            self._check_can_set_tracking_start()
         records = super().create(vals_list)
         records._grant_cheque_feature()
         return records
 
     def write(self, vals):
+        start_changed = self.browse()
+        if 'tracking_start_date' in vals:
+            new_start = fields.Date.to_date(vals['tracking_start_date'])
+            start_changed = self.filtered(
+                lambda d: d.tracking_start_date != (new_start or False))
+            if start_changed:
+                self._check_can_set_tracking_start()
         result = super().write(vals)
         if 'user_ids' in vals:
             self._grant_cheque_feature()
+        if start_changed:
+            start_changed._apply_tracking_start()
         return result
+
+    # ------------------------------------------------------------------
+    # Date de début du suivi
+    # ------------------------------------------------------------------
+    @api.model
+    def _check_can_set_tracking_start(self):
+        user = self.env.user
+        if not (self.env.su
+                or user.has_group('ivorycocoa_secretariat.group_secretariat_manager')
+                or user.has_group('base.group_system')):
+            raise AccessError(_(
+                "Seul le Responsable du secrétariat ou un administrateur système "
+                "fixe la date à partir de laquelle les chèques sont suivis."))
+
+    def _apply_tracking_start(self):
+        """Applique la date de début aux chèques de ces destinations, et
+        l'écrit dans l'historique. Le droit a été contrôlé à l'écriture."""
+        Delivery = self.env['secretariat.cheque.delivery'].sudo()
+        for destination in self:
+            aside, back = Delivery.search([
+                ('destination_id', '=', destination.id),
+                ('state', 'in', ('to_deliver', 'untracked')),
+            ])._apply_tracking_start()
+            start = destination.tracking_start_date
+            if start:
+                head = _("Suivi des chèques émis à partir du %s.",
+                         format_date(self.env, start))
+            else:
+                head = _("Date de début du suivi effacée : tous les chèques sont suivis.")
+            destination.message_post(
+                body=_("%(head)s %(aside)d chèque(s) rangé(s) « avant le suivi », "
+                       "%(back)d repris « à remettre ».",
+                       head=head, aside=len(aside), back=len(back)),
+                subtype_xmlid='mail.mt_note')
+
+    def action_view_untracked(self):
+        self.ensure_one()
+        return self._deliveries_action(
+            _("Avant le suivi — %s", self.name),
+            [('destination_id', '=', self.id), ('state', '=', 'untracked')])
 
     def _grant_cheque_feature(self):
         """Une secrétaire ajoutée à une destination reçoit « Remise des

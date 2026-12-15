@@ -167,3 +167,22 @@ class TestTrackingStart(ChequeDeliveryCommon):
         self.assertIn("1 chèque(s) rangé(s)", note)
         self._start(None)
         self.assertIn("1 repris", self.dest_sp.message_ids[0].body)
+
+    def test_liste_tous_les_cheques_sans_les_anciens(self):
+        """« Tous les chèques » n'affiche d'abord que les chèques suivis ; le
+        lien de la destination montre bien les anciens."""
+        old = self._print(self._check(), days_ago=10)
+        recent = self._print(self._check())
+        self._start(5)
+        action = self.env['ir.actions.act_window']._for_xml_id(
+            'ivorycocoa_secretariat.action_secretariat_cheque_delivery')
+        self.assertIn("'search_default_tracked': 1", action['context'])
+        Delivery = self.env['secretariat.cheque.delivery'].with_user(self.sec_sp)
+        mine = [('id', 'in', (old | recent).ids)]
+        self.assertEqual(Delivery.search(mine + [('state', '!=', 'untracked')]), recent)
+        # Elle peut encore retrouver l'ancien (bénéficiaire qui se présente tard).
+        self.assertEqual(Delivery.search(mine + [('state', '=', 'untracked')]), old)
+        untracked = self.dest_sp.with_user(self.sec_manager).action_view_untracked()
+        self.assertFalse(untracked['context'], "Pas de filtre par défaut qui les cacherait.")
+        self.assertEqual(self.env['secretariat.cheque.delivery'].search(
+            untracked['domain']), old)

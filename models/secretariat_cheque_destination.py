@@ -50,6 +50,7 @@ class SecretariatChequeDestination(models.Model):
         'destination_id', 'user_id',
         string="Secrétaires",
         domain=[('share', '=', False)],
+        tracking=True,
         help="Personnes qui voient les chèques adressés à cette destination, "
              "confirment leur remise et reçoivent les relances.",
     )
@@ -59,10 +60,22 @@ class SecretariatChequeDestination(models.Model):
         'destination_id', 'user_id',
         string="Relances aussi à",
         domain=[('share', '=', False)],
+        tracking=True,
         help="Personnes informées en plus des secrétaires quand des chèques "
              "tardent à être remis (ex. chef comptable). Elles ne voient pas "
              "les chèques pour autant, sauf si leurs droits le permettent.",
     )
+    # Garde-fous de l'écran : une destination sans secrétaire, ou une personne
+    # rangée par erreur dans « Relances aussi à », se voient tout de suite.
+    has_secretary = fields.Boolean(
+        string="A une secrétaire", compute='_compute_secretary_hints')
+    alert_only_user_ids = fields.Many2many(
+        'res.users', string="Relancés sans accès aux chèques",
+        compute='_compute_secretary_hints',
+        help="Personnes de « Relances aussi à » qui ne sont ni secrétaires de "
+             "cette destination ni Responsables du secrétariat : elles "
+             "reçoivent les relances mais ne remettent pas les chèques.")
+    alert_only_names = fields.Char(compute='_compute_secretary_hints')
     partner_ids = fields.Many2many(
         'res.partner',
         'secretariat_cheque_destination_partner_rel',
@@ -155,6 +168,31 @@ class SecretariatChequeDestination(models.Model):
     # ------------------------------------------------------------------
     # Calculs
     # ------------------------------------------------------------------
+    @api.depends('user_ids', 'user_ids.active', 'alert_user_ids')
+    def _compute_secretary_hints(self):
+        managers = self.env.ref(
+            'ivorycocoa_secretariat.group_secretariat_manager').sudo().users
+        for record in self:
+            record.has_secretary = bool(record.user_ids.filtered('active'))
+            alert_only = (record.alert_user_ids - record.user_ids).filtered(
+                lambda u: u.active and u not in managers)
+            record.alert_only_user_ids = alert_only
+            record.alert_only_names = ", ".join(alert_only.sudo().mapped('name'))
+
+    @api.model
+    def _alert_only_names_for(self, user):
+        """Destinations dont ``user`` reçoit les relances sans en être
+        secrétaire. Sert à lui dire pourquoi il ne voit pas les chèques, au
+        lieu d'un « aucune destination » qui le laisse chercher.
+
+        En sudo : la question porte sur lui-même et ne renvoie que des noms
+        de destinations."""
+        destinations = self.sudo().search([
+            ('alert_user_ids', 'in', user.ids),
+            ('user_ids', 'not in', user.ids),
+        ])
+        return destinations.mapped('name')
+
     def _compute_counts(self):
         Delivery = self.env['secretariat.cheque.delivery']
         pending = dict(Delivery._read_group(
@@ -354,7 +392,15 @@ class SecretariatChequeDestination(models.Model):
         if len(overdue) > 50:
             more = Markup("<p>%s</p>") % _("… et %d autre(s).", len(overdue) - 50)
         head = Markup("<th style='padding:3px 8px;text-align:%s'>%s</th>")
-        return Markup(
+        orphan = Markup("")
+        if not self.user_ids.filtered('active'):
+            orphan = Markup(
+                "<p style='color:#b91c1c;font-weight:bold'>%s</p>") % _(
+                "Cette destination n'a aucune secrétaire : personne, hors "
+                "Responsables du secrétariat, ne voit ni ne remet ses chèques. "
+                "Ajoutez une secrétaire dans Secrétariat › Configuration › "
+                "Destinations des chèques.")
+        return orphan + Markup(
             "<p>%(intro)s</p><table style='border-collapse:collapse'>"
             "<thead><tr>%(heads)s</tr></thead><tbody>%(rows)s</tbody></table>"
             "%(more)s<p>%(outro)s</p>") % {

@@ -128,6 +128,19 @@ class SecretariatChequeDashboard(models.AbstractModel):
             })
 
         delays = last_90.mapped('delay_days')
+        sees_all = is_manager or user.has_group(
+            'payment_request_validation.group_payment_user')
+        # Destinations dont personne ne remet les chèques : à signaler à ceux
+        # qui voient tout (Responsable, comptables), tant qu'il en reste.
+        unstaffed = []
+        for destination in (destinations if sees_all else Destination):
+            if destination.has_secretary:
+                continue
+            waiting = Delivery.search_count([
+                ('destination_id', '=', destination.id), ('state', '=', 'to_deliver')])
+            if waiting:
+                unstaffed.append({'id': destination.id, 'name': destination.name,
+                                  'pending': waiting})
         return {
             'user': {
                 'name': user.name,
@@ -135,6 +148,8 @@ class SecretariatChequeDashboard(models.AbstractModel):
                 'has_destination': bool(own) or is_manager,
             },
             'destinations': [{'id': d.id, 'name': d.name} for d in destinations],
+            'alert_only': [] if destinations else Destination._alert_only_names_for(user),
+            'unstaffed': unstaffed,
             'selected_destination_id': selected.id or False,
             'per_destination': per_destination,
             'kpi': {

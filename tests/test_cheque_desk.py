@@ -256,3 +256,87 @@ class TestChequeDesk(ChequeDeliveryCommon):
         action = delivery.with_user(self.sec_sp).action_open_desk()
         self.assertEqual(action['tag'], 'secretariat_cheque_desk')
         self.assertEqual(action['params']['delivery_id'], delivery.id)
+
+    # ------------------------------------------------------------------
+    # Secrétaire rangée par erreur dans « Relances aussi à » (17.0.4.8.1)
+    # ------------------------------------------------------------------
+    def _relance_seulement(self):
+        """La secrétaire d'Abidjan retirée des secrétaires, laissée en relance."""
+        self.dest_abj.write({'user_ids': [(5, 0, 0)],
+                             'alert_user_ids': [(6, 0, self.sec_abj.ids)]})
+        # Ce que fait l'écran « Accès des secrétaires » : la fonctionnalité
+        # sans la destination.
+        self.sec_abj.groups_id = [(4, self.env.ref(
+            'ivorycocoa_secretariat.group_secretariat_cheque').id)]
+
+    def test_relance_seulement_le_guichet_l_explique(self):
+        self._relance_seulement()
+        overview = self._desk(self.sec_abj).desk_overview()
+        self.assertFalse(overview['destinations'],
+                         "« Relances aussi à » ne donne pas accès aux chèques.")
+        self.assertEqual(overview['alert_only'], [self.dest_abj.name])
+        board = self.env['secretariat.cheque.dashboard'].with_user(
+            self.sec_abj).get_dashboard_data()
+        self.assertEqual(board['alert_only'], [self.dest_abj.name])
+        # Inscrite parmi les secrétaires : elle voit sa destination, et
+        # l'explication disparaît.
+        self.dest_abj.with_user(self.sec_manager).write(
+            {'user_ids': [(4, self.sec_abj.id)]})
+        overview = self._desk(self.sec_abj).desk_overview()
+        self.assertEqual([d['id'] for d in overview['destinations']], self.dest_abj.ids)
+        self.assertEqual(overview['alert_only'], [])
+        # Secrétaire d'une destination : rien à expliquer pour une autre où
+        # elle n'est qu'en relance.
+        self.dest_sp.alert_user_ids = [(4, self.sec_abj.id)]
+        self.assertEqual(self._desk(self.sec_abj).desk_overview()['alert_only'], [])
+        # Sans rien du tout : le message d'origine (liste vide).
+        self.assertEqual(self._desk(self.sec_manager).desk_overview()['alert_only'], [])
+
+    def test_destination_sans_secretaire_signalee(self):
+        self._relance_seulement()
+        dest = self.dest_abj
+        self.assertFalse(dest.has_secretary)
+        self.assertEqual(dest.alert_only_user_ids, self.sec_abj)
+        self.assertEqual(dest.alert_only_names, self.sec_abj.name)
+        # Un Responsable en relance voit déjà tout : il n'est pas signalé.
+        dest.alert_user_ids = [(4, self.sec_manager.id)]
+        self.assertEqual(dest.alert_only_user_ids, self.sec_abj)
+        # Tableau de bord : signalée au Responsable tant qu'il reste des chèques.
+        Board = self.env['secretariat.cheque.dashboard'].with_user(self.sec_manager)
+        self.assertFalse(Board.get_dashboard_data()['unstaffed'])
+        self._print(self._check(secretariat_destination_id=dest.id))
+        unstaffed = Board.get_dashboard_data()['unstaffed']
+        self.assertEqual([(u['id'], u['pending']) for u in unstaffed], [(dest.id, 1)])
+        # Un compte archivé ne compte pas comme secrétaire.
+        dest.user_ids = [(4, self.sec_abj.id)]
+        self.assertTrue(dest.has_secretary)
+        self.assertFalse(dest.alert_only_user_ids)
+        self.assertFalse(Board.get_dashboard_data()['unstaffed'])
+        self.sec_abj.active = False
+        dest.invalidate_recordset()
+        self.assertFalse(dest.has_secretary)
+
+    def test_changement_de_secretaires_trace(self):
+        # Une fiche créée dans la même transaction n'est pas suivie : on
+        # solde d'abord la création (comme entre deux requêtes).
+        self.cr.flush()
+        self.dest_sp.with_user(self.sec_manager).write(
+            {'user_ids': [(4, self.sec_abj.id)]})
+        self.cr.flush()   # crée les valeurs de suivi
+        tracked = self.env['mail.tracking.value'].sudo().search([
+            ('mail_message_id.model', '=', self.dest_sp._name),
+            ('mail_message_id.res_id', '=', self.dest_sp.id),
+            ('field_id.name', '=', 'user_ids')])
+        self.assertTrue(tracked, "L'ajout d'une secrétaire laisse une trace.")
+        self.assertIn(self.sec_abj.name, tracked[0].new_value_char)
+
+    def test_recapitulatif_sans_secretaire_previent_les_responsables(self):
+        dest = self.dest_sp
+        dest.write({'user_ids': [(5, 0, 0)], 'alert_user_ids': [(5, 0, 0)]})
+        self._delivery(days_ago=5)
+        self.env['secretariat.cheque.delivery']._cron_send_alerts()
+        message = dest.message_ids.sudo().filtered(
+            lambda m: m.message_type == 'comment')[:1]
+        self.assertTrue(message, "Sans secrétaire, le récapitulatif part quand même.")
+        self.assertIn("aucune secrétaire", message.body)
+        self.assertIn(self.sec_manager.partner_id, message.partner_ids)

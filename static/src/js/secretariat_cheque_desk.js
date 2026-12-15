@@ -258,6 +258,11 @@ export class SecretariatChequeDesk extends Component {
         return (this.state.overview && this.state.overview.destinations) || [];
     }
 
+    /** Destinations dont la personne reçoit les relances sans être secrétaire. */
+    get alertOnly() {
+        return (this.state.overview && this.state.overview.alert_only) || [];
+    }
+
     get counters() {
         const scope = this.state.destinationId
             ? this.destinations.filter((d) => d.id === this.state.destinationId)

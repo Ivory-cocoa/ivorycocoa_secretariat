@@ -18,6 +18,8 @@ const DELIVERY = "secretariat.cheque.delivery";
 const EMPTY = {
     user: { name: "", is_manager: false, has_destination: true },
     destinations: [],
+    alert_only: [],
+    unstaffed: [],
     selected_destination_id: false,
     per_destination: [],
     kpi: {

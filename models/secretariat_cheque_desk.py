@@ -120,6 +120,10 @@ class SecretariatChequeDesk(models.AbstractModel):
             'today': fields.Date.to_string(today),
             'today_display': format_date(self.env, today, date_format='EEEE d MMMM y'),
             'destinations': result,
+            # Rangé(e) dans « Relances aussi à » sans être secrétaire : le
+            # guichet le dit, au lieu d'un « aucune destination » trompeur.
+            'alert_only': ([] if destinations else self.env[
+                'secretariat.cheque.destination']._alert_only_names_for(self.env.user)),
             'delivered_today': delivered_today,
             'ai_configured': bool(discharge_reader.get_config(self.env)[0]),
             'id_kinds': [{'key': key, 'label': label}

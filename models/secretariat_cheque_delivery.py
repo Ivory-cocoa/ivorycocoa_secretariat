@@ -1095,8 +1095,14 @@ class SecretariatChequeDelivery(models.Model):
                                    date=format_date(self.env, delivery.emission_date)),
                             user_id=user.id)
             if destination.notify_daily and destination.last_alert_date != today:
-                recipients = (secretaries | destination.alert_user_ids).filtered(
-                    lambda u: u.active).partner_id
+                recipients = secretaries | destination.alert_user_ids
+                if not secretaries:
+                    # Personne pour remettre ces chèques : les Responsables
+                    # doivent le savoir, même hors de « Relances aussi à ».
+                    recipients |= self.env.ref(
+                        'ivorycocoa_secretariat.group_secretariat_manager'
+                    ).sudo().users.filtered(lambda u: not u.share)
+                recipients = recipients.filtered(lambda u: u.active).partner_id
                 if recipients:
                     destination.message_post(
                         body=destination._alert_digest_html(overdue),

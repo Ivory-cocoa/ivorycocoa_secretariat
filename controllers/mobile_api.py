@@ -327,6 +327,10 @@ class SecretariatMobileApi(http.Controller):
             'user': self._user_info(user),
             'company': user.company_id.name,
             'destinations': result,
+            # En « Relances aussi à » sans être secrétaire : l'application
+            # (1.1.1 et suivantes) le dit au lieu de « aucune destination ».
+            'alert_only': ([] if destinations
+                           else Destination._alert_only_names_for(user)),
             'delivered_today': delivered_today,
             'to_review': to_review,
             'ai_configured': bool(discharge_reader.get_config(env)[0]),

@@ -9,10 +9,12 @@ la fonctionnalité.
 import hashlib
 import io
 import json
+from datetime import timedelta
 from unittest.mock import patch
 
 from PIL import Image
 
+from odoo import fields
 from odoo.tests.common import HttpCase, tagged
 
 from ..hooks import MOBILE_APP_CODE, ensure_mobile_app_entry
@@ -243,3 +245,25 @@ class TestMobileApi(HttpCase, ChequeDeliveryCommon):
         self.sec_sp.groups_id = [(3, self.env.ref(
             'ivorycocoa_secretariat.group_secretariat_cheque').id)]
         self.assertEqual(self._get('/me', token).status_code, 403)
+
+    def test_relances_seulement_et_avant_le_suivi(self):
+        """17.0.4.9.0 : /me dit « relances seulement » ; un chèque émis avant
+        la date de début du suivi n'apparaît pas sur le téléphone."""
+        old = self._print(self._check(), days_ago=10)
+        recent = self._print(self._check())
+        self.dest_sp.with_user(self.sec_manager).write(
+            {'tracking_start_date': fields.Date.today() - timedelta(days=5)})
+        token = self._login(self.sec_sp)
+        me = self._get('/me', token).json()['data']
+        self.assertEqual(me['alert_only'], [])
+        self.assertEqual(me['destinations'][0]['to_deliver'], 1)
+        for scope in ('to_deliver', 'all'):
+            items = self._get('/deliveries?scope=%s' % scope, token).json()['data']['items']
+            self.assertEqual([i['id'] for i in items], recent.ids, scope)
+        self.assertEqual(old.state, 'untracked')
+        # Retirée des secrétaires, laissée en relance.
+        self.dest_sp.write({'user_ids': [(5, 0, 0)],
+                            'alert_user_ids': [(6, 0, self.sec_sp.ids)]})
+        me = self._get('/me', token).json()['data']
+        self.assertEqual(me['destinations'], [])
+        self.assertEqual(me['alert_only'], [self.dest_sp.name])

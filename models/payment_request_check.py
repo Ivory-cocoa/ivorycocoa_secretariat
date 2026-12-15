@@ -50,6 +50,7 @@ class PaymentRequestCheck(models.Model):
             ('none', "—"),
             ('to_deliver', "À remettre"),
             ('delivered', "Remis"),
+            ('untracked', "Avant le suivi"),
             ('cancelled', "Sans objet"),
         ],
         string="Remise",

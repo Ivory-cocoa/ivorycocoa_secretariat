@@ -17,3 +17,4 @@ from . import test_cheque_desk
 from . import test_identity_from_scan
 from . import test_client_ip
 from . import test_tracking_start
+from . import test_guide

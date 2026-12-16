@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.10.0',
+    'version': '17.0.4.11.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -111,6 +111,9 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
   au besoin, complète le téléphone. La fiche garde d'où vient le numéro
   (lu, lu puis corrigé, saisi à la main) ; une pièce expirée est signalée
   sans bloquer. Pièce absente ou illisible : saisie à la main, justifiée.
+* **Guide d'utilisation en ligne** (Chèques › Guide d'utilisation, bouton
+  « ? » du guichet) : le guide de la secrétaire, captures à l'appui, servi
+  par le module à toute personne connectée — jamais en accès public.
 * **Tableau de bord** de la remise, recherche des chèques et des décharges
   (aperçu en un clic), analyse des délais.
 * **Relances** : délais d'alerte et critique par destination ; chaque matin,

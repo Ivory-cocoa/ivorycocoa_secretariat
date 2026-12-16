@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Guide d'utilisation — Remise des chèques</title>
+<style>
+:root {
+    --ink: #1d2433; --muted: #5b6475; --line: #dfe3ea; --soft: #f4f6f9;
+    --blue: #23396b; --blue-2: #2f5597; --blue-soft: #e7eef9;
+    --green: #127a4a; --green-soft: #e3f4ea; --amber: #8a5a00; --amber-soft: #fff4dc;
+    --red: #a1182c; --red-soft: #fde8eb;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+body { margin: 0; font: 16px/1.6 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color: var(--ink); background: #fff; }
+a { color: var(--blue-2); }
+header.top { position: sticky; top: 0; z-index: 10; background: var(--blue); color: #fff; padding: 12px 24px; display: flex; align-items: center; gap: 16px; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+header.top .logo { width: 40px; height: 40px; border-radius: 10px; background: rgba(255,255,255,.14); display: grid; place-items: center; font-size: 22px; }
+header.top h1 { font-size: 19px; margin: 0; line-height: 1.25; }
+header.top small { display: block; opacity: .8; font-weight: 400; font-size: 13px; }
+header.top .actions { margin-left: auto; display: flex; gap: 8px; }
+header.top .actions a { color: #fff; text-decoration: none; background: rgba(255,255,255,.14); padding: 7px 12px; border-radius: 8px; font-size: 14px; white-space: nowrap; }
+header.top .actions a:hover { background: rgba(255,255,255,.26); }
+.layout { display: grid; grid-template-columns: 270px minmax(0, 1fr); max-width: 1280px; margin: 0 auto; }
+nav.toc { position: sticky; top: 64px; align-self: start; max-height: calc(100vh - 64px); overflow: auto; padding: 24px 18px 40px 24px; border-right: 1px solid var(--line); font-size: 14.5px; }
+nav.toc b { display: block; color: var(--muted); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 8px; }
+nav.toc ol { margin: 0; padding-left: 20px; }
+nav.toc li { margin: 4px 0; }
+nav.toc a { text-decoration: none; color: var(--ink); }
+nav.toc a:hover { color: var(--blue-2); text-decoration: underline; }
+main { padding: 28px 40px 80px; min-width: 0; }
+main > section { max-width: 920px; scroll-margin-top: 80px; }
+h2 { font-size: 26px; color: var(--blue); margin: 56px 0 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+section:first-child h2 { margin-top: 0; border-top: 0; }
+h3 { font-size: 19px; margin: 32px 0 8px; }
+p, li { max-width: 78ch; }
+.lead { font-size: 18px; color: var(--muted); }
+.box { border-radius: 12px; padding: 14px 18px; margin: 18px 0; border: 1px solid; }
+.box > :first-child { margin-top: 0; } .box > :last-child { margin-bottom: 0; }
+.box.info { background: var(--blue-soft); border-color: #c5d5ef; }
+.box.ok { background: var(--green-soft); border-color: #bfe3cd; }
+.box.warn { background: var(--amber-soft); border-color: #f0d59a; }
+.box.stop { background: var(--red-soft); border-color: #f3bcc5; }
+.box b.t { display: block; margin-bottom: 4px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin: 18px 0; }
+.card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: var(--soft); }
+.card h4 { margin: 0 0 6px; font-size: 16px; }
+.card p { margin: 0; color: var(--muted); font-size: 15px; }
+ol.steps { counter-reset: s; list-style: none; padding: 0; }
+ol.steps > li { counter-increment: s; position: relative; padding-left: 44px; margin: 12px 0; }
+ol.steps > li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 30px; height: 30px; border-radius: 50%; background: var(--blue); color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 15px; }
+figure { margin: 18px 0 26px; }
+figure img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 4px 14px rgba(20,30,60,.08); background: #fff; }
+figure.phone img { max-width: 300px; border-radius: 22px; border: 6px solid #1f2430; }
+figure.narrow img { max-width: 520px; }
+figcaption { color: var(--muted); font-size: 14px; margin-top: 8px; }
+.phones { display: flex; flex-wrap: wrap; gap: 22px; align-items: flex-start; }
+.phones figure { margin: 10px 0; flex: 0 1 300px; }
+kbd, .btn { display: inline-block; border: 1px solid #c9cfd9; border-bottom-width: 2px; border-radius: 6px; padding: 0 7px; font: 600 14px/1.6 inherit; background: #fff; white-space: nowrap; }
+.btn.p { background: var(--blue-2); color: #fff; border-color: var(--blue); }
+.btn.g { background: var(--green); color: #fff; border-color: #0d5c37; }
+.path { font-weight: 600; color: var(--blue); }
+table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 15px; }
+th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+th { background: var(--soft); }
+details { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 10px 0; background: #fff; }
+details summary { cursor: pointer; font-weight: 600; }
+details[open] summary { margin-bottom: 6px; }
+footer { color: var(--muted); font-size: 13.5px; margin-top: 60px; padding-top: 16px; border-top: 1px solid var(--line); }
+@media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    nav.toc { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--line); }
+    main { padding: 20px 18px 60px; }
+    header.top .actions .opt { display: none; }
+}
+@media print {
+    header.top { position: static; box-shadow: none; }
+    header.top .actions, nav.toc { display: none; }
+    .layout { display: block; }
+    main { padding: 0; }
+    h2 { break-after: avoid; margin-top: 26px; }
+    h3 { break-after: avoid; }
+    section:first-child h2 { border-top: 0; margin-top: 0; }
+    figure, .box, table, details { break-inside: avoid; }
+    details { border: 0; padding: 0; }
+    a { color: inherit; text-decoration: none; }
+    figure img { max-height: 110mm; width: auto; max-width: 100%; }
+    figure.narrow img { max-height: 72mm; }
+    .phones { gap: 14px; }
+    .phones figure { flex: 0 1 31%; }
+    figure.phone img { max-width: 100%; max-height: 100mm; border-width: 4px; border-radius: 16px; }
+    figcaption { font-size: 12px; }
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+    <div class="logo" aria-hidden="true">✉</div>
+    <h1>Remise des chèques — guide d'utilisation<small>Pour les secrétaires · Ivory Cocoa Products</small></h1>
+    <div class="actions">
+        <a class="opt" href="/web#action=ivorycocoa_secretariat.action_secretariat_cheque_desk">Ouvrir le guichet</a>
+        <a href="javascript:window.print()">Imprimer / PDF</a>
+    </div>
+</header>
+
+<div class="layout">
+<nav class="toc" aria-label="Sommaire">
+    <b>Sommaire</b>
+    <ol>
+        <li><a href="#essentiel">L'essentiel</a></li>
+        <li><a href="#decharge">La décharge</a></li>
+        <li><a href="#connexion-ordinateur">Se connecter à Odoo</a></li>
+        <li><a href="#connexion-telephone">Installer l'application</a></li>
+        <li><a href="#tableau">Le tableau de bord</a></li>
+        <li><a href="#reception">Accuser réception</a></li>
+        <li><a href="#guichet">Remettre au guichet</a></li>
+        <li><a href="#telephone">Remettre avec le téléphone</a></li>
+        <li><a href="#refus">Quand le contrôle refuse</a></li>
+        <li><a href="#retrouver">Retrouver un chèque</a></li>
+        <li><a href="#cas">Cas particuliers</a></li>
+        <li><a href="#faq">Questions fréquentes</a></li>
+    </ol>
+</nav>
+
+<main>
+
+<section id="essentiel">
+<h2>1. L'essentiel</h2>
+<p class="lead">La comptabilité émet les chèques ; votre secrétariat les remet aux fournisseurs. Odoo vous montre les chèques à remettre et garde la preuve de chaque remise : la <b>décharge signée</b>.</p>
+<div class="cards">
+    <div class="card"><h4>💻 Sur l'ordinateur</h4><p>Le <b>guichet de remise</b> dans Odoo : vous scannez la décharge, Odoo la contrôle, vous confirmez.</p></div>
+    <div class="card"><h4>📱 Sur le téléphone</h4><p>L'application <b>Remise des chèques</b> : vous photographiez la décharge, l'application la contrôle, vous confirmez.</p></div>
+    <div class="card"><h4>✅ Les mêmes règles</h4><p>Les deux outils appliquent exactement les mêmes contrôles. Utilisez celui qui vous arrange.</p></div>
+</div>
+<p>Une remise se fait toujours dans le même ordre :</p>
+<ol class="steps">
+    <li><b>Trouver le chèque</b> (numéro, nom du fournisseur ou douchette).</li>
+    <li><b>Faire signer la décharge</b> par la personne qui reçoit le chèque, puis la scanner ou la photographier.</li>
+    <li><b>Laisser Odoo la lire et la contrôler</b> : numéro, montant, bénéficiaire, signature, pièce d'identité.</li>
+    <li><b>Vérifier l'identité</b> préremplie avec la pièce que la personne vous présente.</li>
+    <li><b>Confirmer la remise.</b> La décharge est classée avec le chèque et la demande de paiement, pour la comptabilité.</li>
+</ol>
+<div class="box info"><b class="t">Vous ne voyez que les chèques de votre secrétariat.</b>Un chèque adressé à un autre secrétariat n'apparaît pas dans vos listes. Si un fournisseur se présente pour un chèque que vous ne trouvez pas, prévenez le Responsable du secrétariat.</div>
+</section>
+
+<section id="decharge">
+<h2>2. La décharge</h2>
+<p>La décharge est la preuve que le fournisseur a bien reçu son chèque. C'est <b>une seule feuille</b> qui porte :</p>
+<ul>
+    <li>la <b>photocopie du chèque</b>, en entier (numéro, montant, bénéficiaire et la ligne de chiffres du bas lisibles) ;</li>
+    <li>la <b>photocopie de la pièce d'identité</b> de la personne qui reçoit le chèque (CNI, passeport…) ;</li>
+    <li>sa <b>signature au stylo</b> (bleu de préférence), avec son nom, la date et la mention « Reçu le chèque ci-dessus ».</li>
+</ul>
+<div class="box warn"><b class="t">Seule la signature ajoutée au stylo compte.</b>La signature d'ICP imprimée sur le chèque et celle de la carte d'identité sont reproduites par la photocopie : elles ne valent pas signature du fournisseur.</div>
+<p>Le chèque <b>original</b> part avec le fournisseur ; c'est la photocopie signée qui reste au secrétariat. Plusieurs chèques d'un même fournisseur peuvent figurer sur la même décharge.</p>
+<p>Besoin d'un modèle ? Sur la fiche d'un chèque, le bouton <span class="btn">Décharge à signer</span> imprime une décharge préremplie (facultative).</p>
+</section>
+
+<section id="connexion-ordinateur">
+<h2>3. Se connecter à Odoo (ordinateur)</h2>
+<ol class="steps">
+    <li>Ouvrez <a href="https://odoo.ivorycocoa.ci">https://odoo.ivorycocoa.ci</a> dans votre navigateur (Chrome, Edge ou Firefox).</li>
+    <li>Saisissez votre <b>e-mail professionnel</b> et votre <b>mot de passe</b>, puis <span class="btn p">Se connecter</span>.</li>
+    <li>Ouvrez l'application <span class="path">Secrétariat</span>, puis le menu <span class="path">Chèques › Guichet de remise</span>.</li>
+</ol>
+<figure class="narrow"><img src="/secretariat/guide/img/odoo_connexion.jpg" alt="Page de connexion d'Odoo : e-mail, mot de passe, bouton Se connecter" loading="lazy" width="620" height="596">
+<figcaption>La page de connexion d'Odoo. Mot de passe oublié : « Réinitialiser le mot de passe », ou demandez au Responsable du secrétariat.</figcaption></figure>
+<p>Le menu <span class="path">Chèques</span> contient :</p>
+<table>
+    <tr><th>Menu</th><th>À quoi il sert</th></tr>
+    <tr><td>Guichet de remise</td><td>L'écran guidé pour remettre un chèque (partie 7).</td></tr>
+    <tr><td>Tableau de bord</td><td>Ce qu'il reste à remettre, les retards, les dernières remises (partie 5).</td></tr>
+    <tr><td>À remettre</td><td>La liste des chèques qui attendent leur bénéficiaire.</td></tr>
+    <tr><td>Tous les chèques</td><td>Tous les chèques suivis, remis ou non (partie 10).</td></tr>
+    <tr><td>Décharges signées</td><td>Les décharges déjà jointes, avec aperçu.</td></tr>
+    <tr><td>Contrôles des décharges (IA)</td><td>L'historique des lectures faites par Odoo.</td></tr>
+    <tr><td>Guide d'utilisation</td><td>Ce guide. Il est aussi ouvert par le bouton <b>?</b> en haut du guichet.</td></tr>
+</table>
+</section>
+
+<section id="connexion-telephone">
+<h2>4. Installer l'application et s'y connecter (téléphone Android)</h2>
+<h3>Installer l'application</h3>
+<ol class="steps">
+    <li>Sur l'<b>ordinateur</b>, dans Odoo, cliquez sur votre initiale en haut à droite, puis <span class="path">Mes préférences</span>, onglet <span class="path">Applications mobiles</span>.</li>
+    <li>Sur la carte <b>Remise des chèques</b>, cliquez <span class="btn">Afficher le QR</span>.</li>
+    <li>Sur le <b>téléphone</b>, scannez ce QR code avec l'appareil photo, puis téléchargez le fichier <code>.apk</code> proposé.</li>
+    <li>Ouvrez le fichier. Si Android le demande, <b>autorisez l'installation depuis cette source</b>, puis revenez en arrière et appuyez de nouveau sur <span class="btn">Installer</span>.</li>
+</ol>
+<figure class="narrow"><img src="/secretariat/guide/img/preferences_applications.jpg" alt="Mes préférences, onglet Applications mobiles, carte Remise des chèques" loading="lazy" width="1600" height="677">
+<figcaption>Mes préférences › Applications mobiles : la carte « Remise des chèques » et son bouton « Afficher le QR ».</figcaption></figure>
+<figure class="narrow"><img src="/secretariat/guide/img/telechargement_qr.jpg" alt="Fenêtre de téléchargement de l'application avec son QR code" loading="lazy" width="1000" height="629">
+<figcaption>Le QR code est personnel et valable un temps limité : scannez celui qui s'affiche sur VOTRE écran.</figcaption></figure>
+
+<h3>Se connecter dans l'application</h3>
+<p>Pas de mot de passe dans l'application : vous recevez un <b>code à 6 chiffres par e-mail</b>.</p>
+<ol class="steps">
+    <li>Saisissez votre identifiant ou votre e-mail Odoo, puis <span class="btn p">Recevoir un code</span>.</li>
+    <li>Ouvrez votre messagerie : le code arrive dans un e-mail « Votre code de connexion — Remise des chèques ». Il est valable <b>10 minutes</b>.</li>
+    <li>Tapez le code : l'application se connecte seule au 6ᵉ chiffre. Vous restez connectée ensuite.</li>
+</ol>
+<div class="phones">
+    <figure class="phone"><img src="/secretariat/guide/img/app_connexion.jpg" alt="Application : identifiant ou e-mail Odoo" loading="lazy" width="600" height="1231"><figcaption>① L'identifiant ou l'e-mail Odoo.</figcaption></figure>
+    <figure class="phone"><img src="/secretariat/guide/img/app_code.jpg" alt="Application : code reçu par e-mail" loading="lazy" width="600" height="1231"><figcaption>② Le code reçu par e-mail. « Renvoyer » redevient possible après une minute.</figcaption></figure>
+    <figure class="phone"><img src="/secretariat/guide/img/app_accueil.jpg" alt="Application : accueil, chèques à remettre" loading="lazy" width="600" height="1231"><figcaption>③ L'accueil : vos chèques à remettre, les plus anciens d'abord.</figcaption></figure>
+</div>
+</section>
+
+<section id="tableau">
+<h2>5. Le tableau de bord</h2>
+<p><span class="path">Chèques › Tableau de bord</span> résume votre journée :</p>
+<figure><img src="/secretariat/guide/img/tableau_de_bord.jpg" alt="Tableau de bord de la remise des chèques" loading="lazy" width="1600" height="713">
+<figcaption>Les chiffres du secrétariat, les chèques en retard à remettre en priorité et les dernières remises.</figcaption></figure>
+<ul>
+    <li><b>À remettre</b> : nombre et montant des chèques qui attendent.</li>
+    <li><b>En retard</b> : chèques non remis quelques jours après leur émission (jaune), puis <b>critiques</b> (rouge). Prévenez les fournisseurs concernés.</li>
+    <li><b>Pas encore reçus</b> : chèques émis par la comptabilité mais pas encore pointés « reçus » au secrétariat.</li>
+    <li><b>Remis ce mois-ci</b> et <b>délai moyen de remise</b>.</li>
+</ul>
+<p>Le bouton <span class="btn p">Remettre un chèque</span> ouvre le guichet ; <span class="btn p">Remis</span> sur une ligne ouvre le guichet sur ce chèque.</p>
+</section>
+
+<section id="reception">
+<h2>6. Accuser réception des chèques arrivés</h2>
+<p>Quand la comptabilité vous fait parvenir des chèques, indiquez qu'ils sont arrivés au secrétariat :</p>
+<ol class="steps">
+    <li>Dans le guichet, cliquez le filtre <span class="btn">Pas encore reçus</span>.</li>
+    <li>Cochez les chèques que vous avez en main, puis cliquez <span class="btn">Accuser réception</span> (ou le bouton sur la ligne d'un chèque).</li>
+</ol>
+<div class="box info">Si vous oubliez, ce n'est pas bloquant : un chèque est marqué « reçu » automatiquement au moment de sa remise.</div>
+</section>
+
+<section id="guichet">
+<h2>7. Remettre un chèque au guichet (ordinateur)</h2>
+<p>Le guichet vous conduit en <b>5 étapes</b>, affichées en haut de l'écran. Le cadre <b>Votre remise</b>, à droite, récapitule ce qui est déjà fait.</p>
+
+<h3>Étape 1 — Le chèque</h3>
+<p>Tapez le numéro du chèque, le nom du fournisseur ou la référence de la demande de paiement. Avec une <b>douchette</b>, scannez le chèque : s'il est seul trouvé, il s'ouvre. Sinon, cliquez <span class="btn">Remettre</span> sur sa ligne.</p>
+<figure><img src="/secretariat/guide/img/guichet_liste.jpg" alt="Guichet, étape 1 : liste des chèques à remettre" loading="lazy" width="1600" height="1007">
+<figcaption>Les plus anciens d'abord. Liseré rouge : chèque critique ; orange : en retard. Les filtres comptent les chèques de chaque catégorie.</figcaption></figure>
+
+<h3>Étape 2 — La décharge</h3>
+<p>Vérifiez la décharge avec la personne (la liste « Avant de scanner » vous aide), puis <b>glissez le scan ou la photo</b> dans le cadre pointillé, ou cliquez dedans pour choisir le fichier. <kbd>Ctrl</kbd>+<kbd>V</kbd> colle une capture. PDF, JPEG ou PNG ; jusqu'à 4 fichiers de 12 Mo.</p>
+<figure><img src="/secretariat/guide/img/guichet_decharge.jpg" alt="Guichet, étape 2 : le chèque et sa décharge jointe" loading="lazy" width="1600" height="1120">
+<figcaption>Le fournisseur a un autre chèque à remettre : cochez-le si la même décharge le porte aussi. (Cette liste peut être masquée par le Responsable, selon le réglage de votre secrétariat.)</figcaption></figure>
+<p>Cliquez ensuite <span class="btn p">Lire et contrôler la décharge</span>. La lecture prend quelques secondes.</p>
+
+<h3>Étape 3 — Lecture et contrôle</h3>
+<p>Odoo compare ce qu'il attend avec ce qu'il lit sur la décharge : numéro, montant, bénéficiaire, signature au stylo, pièce d'identité. Un bandeau vert <b>« Décharge reconnue »</b> signifie que tout concorde.</p>
+<figure><img src="/secretariat/guide/img/guichet_controle.jpg" alt="Guichet, étape 3 : décharge reconnue" loading="lazy" width="1600" height="1120">
+<figcaption>« Attendu (Odoo) » face à « Lu sur la décharge ». La loupe agrandit la photo.</figcaption></figure>
+
+<h3>Étape 4 — Qui le reçoit</h3>
+<p>Le nom et la pièce d'identité <b>lus sur la décharge</b> sont déjà remplis. <b>Comparez-les avec la pièce que la personne vous présente</b> et corrigez ce qui a été mal lu. Ajoutez son téléphone, puis cochez <b>« J'ai comparé ces informations… »</b>.</p>
+<figure><img src="/secretariat/guide/img/guichet_qui.jpg" alt="Guichet, étape 4 : qui reçoit le chèque" loading="lazy" width="1600" height="1120">
+<figcaption>« Un mandataire » : la personne vient pour le compte du fournisseur (voir Cas particuliers).</figcaption></figure>
+
+<h3>Étape 5 — Confirmation</h3>
+<p>Relisez le résumé, ajoutez une observation si besoin, cochez <b>« Je confirme avoir remis ce chèque en main propre… »</b> puis <span class="btn g">✓ Confirmer la remise</span>.</p>
+<figure><img src="/secretariat/guide/img/guichet_confirmation.jpg" alt="Guichet, étape 5 : vérifier puis confirmer" loading="lazy" width="1600" height="1120">
+<figcaption>Le bouton vert s'active quand la case de confirmation est cochée.</figcaption></figure>
+<figure><img src="/secretariat/guide/img/guichet_termine.jpg" alt="Guichet : remise enregistrée" loading="lazy" width="1600" height="640">
+<figcaption>C'est fait : la décharge est jointe au chèque et à la demande de paiement. « Remettre un autre chèque » repart à l'étape 1.</figcaption></figure>
+</section>
+
+<section id="telephone">
+<h2>8. Remettre un chèque avec le téléphone</h2>
+<p>Même principe qu'au guichet, en 3 écrans.</p>
+<ol class="steps">
+    <li>À l'accueil, touchez le chèque (ou cherchez-le), puis <span class="btn p">Remettre</span>.</li>
+    <li><b>Photo de la décharge</b> : lisez les conseils, <span class="btn p">Prendre la photo</span> — toute la feuille dans le cadre, à plat, bien éclairée. Une photo floue est refusée tout de suite : reprenez-la. Puis <span class="btn p">Lire et contrôler la décharge</span>.</li>
+    <li><b>Contrôle et identité</b> : vérifiez le bandeau, comparez le nom et la pièce lus avec la pièce présentée, ajoutez le téléphone, cochez « J'ai comparé… » puis <span class="btn p">Confirmer la remise</span>.</li>
+</ol>
+<div class="phones">
+    <figure class="phone"><img src="/secretariat/guide/img/app_fiche.jpg" alt="Application : fiche du chèque" loading="lazy" width="600" height="1231"><figcaption>La fiche du chèque et le bouton « Remettre ».</figcaption></figure>
+    <figure class="phone"><img src="/secretariat/guide/img/app_photo_conseils.jpg" alt="Application : conseils avant la photo" loading="lazy" width="600" height="1231"><figcaption>Les conseils, rappelés avant chaque photo.</figcaption></figure>
+    <figure class="phone"><img src="/secretariat/guide/img/app_photo_prise.jpg" alt="Application : photo de la décharge prise" loading="lazy" width="600" height="1231"><figcaption>La photo est jugée nette : on peut la faire lire.</figcaption></figure>
+    <figure class="phone"><img src="/secretariat/guide/img/app_controle.jpg" alt="Application : décharge reconnue" loading="lazy" width="600" height="1231"><figcaption>« Décharge reconnue » : numéro, montant, bénéficiaire et signature concordent.</figcaption></figure>
+    <figure class="phone"><img src="/secretariat/guide/img/app_identite.jpg" alt="Application : identité préremplie et case J'ai comparé" loading="lazy" width="600" height="1231"><figcaption>L'identité lue sur la décharge, à comparer avec la pièce présentée.</figcaption></figure>
+    <figure class="phone"><img src="/secretariat/guide/img/app_termine.jpg" alt="Application : remise enregistrée" loading="lazy" width="600" height="1231"><figcaption>Remise enregistrée.</figcaption></figure>
+</div>
+</section>
+
+<section id="refus">
+<h2>9. Quand le contrôle ne confirme pas la décharge</h2>
+<p>Si quelque chose ne concorde pas, un bandeau <b>orange</b> ou <b>rouge</b> explique pourquoi.</p>
+<figure><img src="/secretariat/guide/img/guichet_refus.jpg" alt="Guichet : le contrôle n'a pas confirmé la décharge, signature absente" loading="lazy" width="1600" height="1120">
+<figcaption>Exemple : la photocopie n'a pas été signée par le bénéficiaire.</figcaption></figure>
+<table>
+    <tr><th>Ce que dit Odoo</th><th>Que faire</th></tr>
+    <tr><td>Photo floue, trop sombre, feuille coupée</td><td><span class="btn">Remplacer la décharge</span> / <span class="btn">Reprendre la photo</span>, avec plus de lumière et toute la feuille dans le cadre.</td></tr>
+    <tr><td>Pas de signature du bénéficiaire</td><td>Faites signer la photocopie au stylo, puis reprenez la photo. C'est le cas le plus fréquent.</td></tr>
+    <tr><td>Autre chèque, autre montant, autre bénéficiaire</td><td>Vous avez sans doute ouvert le mauvais chèque ou joint la mauvaise feuille : vérifiez. Ne remettez pas le chèque tant que ce n'est pas réglé.</td></tr>
+    <tr><td>Pièce d'identité absente, illisible ou différente</td><td>Faites photocopier la pièce sur la décharge. Si c'est impossible, la remise reste possible mais doit être <b>justifiée</b> en une phrase, et le Responsable du secrétariat en est averti.</td></tr>
+    <tr><td>« Justification exigée »</td><td>Vous pourrez confirmer, mais Odoo vous demandera d'expliquer pourquoi à la dernière étape. Si la décharge peut être refaite, refaites-la plutôt.</td></tr>
+    <tr><td>Remise bloquée</td><td>La décharge ne correspond pas au chèque. Reprenez la bonne décharge ou demandez au Responsable du secrétariat.</td></tr>
+</table>
+<div class="box stop"><b class="t">Ne remettez jamais un chèque sans décharge signée.</b>En cas de doute ou de refus que vous ne comprenez pas, gardez le chèque et appelez le Responsable du secrétariat.</div>
+</section>
+
+<section id="retrouver">
+<h2>10. Retrouver un chèque ou une décharge</h2>
+<p><span class="path">Chèques › Tous les chèques</span> liste tous les chèques suivis : statut, alerte, date et bénéficiaire de la remise, contrôle par l'IA. Tapez un numéro ou un nom dans la recherche ; le filtre <b>Chèques suivis</b> est appliqué d'office.</p>
+<figure><img src="/secretariat/guide/img/tous_les_cheques.jpg" alt="Liste Tous les chèques" loading="lazy" width="1600" height="480">
+<figcaption>Rouge : critique ; orange : en retard ; l'œil ouvre l'aperçu de la décharge.</figcaption></figure>
+<p>Cliquez une ligne pour ouvrir la <b>fiche du chèque</b> : qui l'a reçu, avec quelle pièce, quand, et la décharge signée.</p>
+<figure><img src="/secretariat/guide/img/fiche_cheque.jpg" alt="Fiche d'un chèque remis" loading="lazy" width="1600" height="1120">
+<figcaption>La fiche d'un chèque remis. Le bouton « Décharge à signer » imprime une décharge préremplie.</figcaption></figure>
+</section>
+
+<section id="cas">
+<h2>11. Cas particuliers</h2>
+<details open><summary>Plusieurs chèques pour le même fournisseur</summary>
+<p>Une seule décharge peut porter les photocopies de plusieurs chèques. Au guichet, cochez les autres chèques proposés à l'étape 2 ; sur le tableau de bord, « Tout remettre » ouvre le guichet sur tous les chèques d'un même bénéficiaire. Si votre secrétariat ne propose pas ces autres chèques, remettez-les un par un.</p></details>
+<details><summary>La personne vient pour le compte du fournisseur (mandataire)</summary>
+<p>À l'étape « Qui le reçoit », choisissez <b>Un mandataire (pour son compte)</b> et saisissez SON nom et SA pièce d'identité : c'est elle qui signe la décharge.</p></details>
+<details><summary>Pas de réseau sur le téléphone</summary>
+<p>L'application garde la remise sur le téléphone (« Sans réseau ») et l'envoie dès que le réseau revient. Le chèque affiche alors « remise en attente » : ne le remettez pas une deuxième fois. Pensez à ouvrir l'application une fois revenue au bureau.</p></details>
+<details><summary>Un chèque d'un autre secrétariat</summary>
+<p>Vous pouvez parfois voir un chèque sans pouvoir le remettre (cadenas « il relève d'une autre destination »). Adressez le fournisseur au bon secrétariat, ou demandez au Responsable de changer la destination du chèque.</p></details>
+<details><summary>Des chèques anciens n'apparaissent pas</summary>
+<p>Les chèques émis <b>avant la date de début du suivi</b> de votre secrétariat ont été remis à l'ancienne manière : ils ne figurent ni au guichet ni dans les relances. C'est normal.</p></details>
+<details><summary>Les relances</summary>
+<p>Chaque matin, Odoo crée une activité pour chaque chèque devenu critique et envoie un récapitulatif des retards. Elles disparaissent quand le chèque est remis.</p></details>
+<details><summary>Mettre l'application à jour</summary>
+<p>Quand une nouvelle version est publiée, une banderole l'annonce en haut de l'application : touchez <b>Mettre à jour</b>, autorisez l'installation si Android le demande, puis appuyez de nouveau sur <b>Mettre à jour</b>. Vous restez connectée.</p></details>
+<details><summary>Une remise confirmée par erreur</summary>
+<p>Vous ne pouvez pas annuler une remise vous-même. Prévenez le Responsable du secrétariat : lui seul peut l'annuler.</p></details>
+</section>
+
+<section id="faq">
+<h2>12. Questions fréquentes</h2>
+<details open><summary>Je ne reçois pas le code de connexion de l'application.</summary>
+<p>Vérifiez l'identifiant saisi, puis le dossier « Courrier indésirable ». Attendez une minute avant « Renvoyer ». Après plusieurs codes faux, patientez un peu. Si rien n'arrive, prévenez le Responsable du secrétariat.</p></details>
+<details><summary>J'ai oublié mon mot de passe Odoo.</summary>
+<p>Sur la page de connexion, « Réinitialiser le mot de passe » envoie un lien à votre e-mail. Sinon, demandez au Responsable du secrétariat.</p></details>
+<details><summary>Le chèque que je cherche n'est pas dans la liste.</summary>
+<p>Il est peut-être déjà remis (filtre « Remis aujourd'hui » ou « Tous les chèques »), adressé à un autre secrétariat, ou pas encore émis par la comptabilité.</p></details>
+<details><summary>La lecture de la décharge ne répond pas.</summary>
+<p>Patientez quelques secondes et relancez le contrôle. Si le service de lecture est indisponible, Odoo l'indique et la remise reste possible : la décharge sera contrôlée plus tard.</p></details>
+<details><summary>Qui contacter ?</summary>
+<p>Pour toute question sur une remise, un refus ou un accès : <b>le Responsable du secrétariat</b>.</p></details>
+
+<footer>
+Guide à jour pour le module Secrétariat 17.0.4.11 et l'application Remise des chèques 1.1.1 (décembre 2026).<br>
+Les captures ont été faites sur une base de formation : fournisseurs, montants, numéros et pièces d'identité sont fictifs, et la lecture des décharges y est simulée.
+</footer>
+</section>
+
+</main>
+</div>
+</body>
+</html>

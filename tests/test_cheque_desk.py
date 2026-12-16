@@ -96,6 +96,58 @@ class TestChequeDesk(ChequeDeliveryCommon):
         self.assertEqual(result['count'], 1)
         self.assertTrue(first.received_date)
 
+    def test_autres_cheques_non_proposes(self):
+        """17.0.4.10.0 — destination qui ne propose pas les autres chèques
+        du bénéficiaire : ni liste, ni suggestion de l'IA ; « Tout
+        remettre » (chèques demandés par la secrétaire) reste possible."""
+        self.assertTrue(self.dest_sp.propose_same_beneficiary, "Proposés par défaut.")
+        first = self._delivery(days_ago=2)
+        second = self._delivery()
+        third = self._delivery()
+        foreign = self._print(self._check(partner=self.supplier_other,
+                                          secretariat_destination_id=self.dest_abj.id))
+        self.dest_sp.with_user(self.sec_manager).propose_same_beneficiary = False
+        data = self._desk().desk_delivery(first.id)
+        self.assertFalse(data['siblings'])
+        self.assertFalse(data['proposes_siblings'])
+        # « Tout remettre » : seuls les frères demandés, jamais un chèque
+        # d'un autre bénéficiaire ou d'une autre destination.
+        data = self._desk().desk_delivery(
+            first.id, [first.id, second.id, foreign.id, 'x', 999999999])
+        self.assertEqual([s['id'] for s in data['siblings']], second.ids)
+        # La photo porte les trois chèques : rien n'est suggéré.
+        copies = [dict(self._read_as(d)['cheque_copies'][0]) for d in (first, second, third)]
+        with patch(READ, return_value=(transcription(copies=copies), META)):
+            check = self._desk().desk_check(first.ids, self._photo())
+        self.assertEqual(check['decision'], 'confirm')
+        self.assertFalse(check['suggested'])
+        self.assertEqual([r['delivery_id'] for r in check['rows']], first.ids)
+        # Deux chèques demandés ensemble : contrôlés et remis ensemble.
+        with patch(READ, return_value=(transcription(copies=copies), META)):
+            check = self._desk().desk_check((first | second).ids, self._photo())
+        self.assertFalse(check['suggested'])
+        done = self._desk().desk_confirm(self._values(first | second, check_id=check['id']))
+        self.assertEqual(done['state'], 'ok')
+        self.assertEqual((first | second).mapped('state'), ['delivered', 'delivered'])
+        self.assertEqual(third.state, 'to_deliver')
+        # Réglage rétabli : la liste revient.
+        self.dest_sp.with_user(self.sec_manager).propose_same_beneficiary = True
+        fourth = self._delivery()
+        data = self._desk().desk_delivery(third.id)
+        self.assertEqual([s['id'] for s in data['siblings']], fourth.ids)
+        self.assertTrue(data['proposes_siblings'])
+
+    def test_autres_cheques_reglage_par_destination(self):
+        """Le réglage d'une destination ne touche pas l'autre, et la
+        secrétaire ne peut pas le changer."""
+        self.dest_abj.sudo().propose_same_beneficiary = False
+        first = self._delivery()
+        second = self._delivery()
+        data = self._desk().desk_delivery(first.id)
+        self.assertEqual([s['id'] for s in data['siblings']], second.ids)
+        with self.assertRaises(AccessError):
+            self.dest_sp.with_user(self.sec_sp).propose_same_beneficiary = False
+
     def test_parcours_conforme(self):
         delivery = self._delivery()
         with patch(READ, return_value=(self._read_as(delivery), META)):

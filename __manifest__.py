@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.9.0',
+    'version': '17.0.4.10.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -74,6 +74,10 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
 * **Destinations** : chaque secrétariat a ses secrétaires, ses fournisseurs
   rattachés (destination proposée par défaut à l'émission du chèque) et dit si
   le **suivi est obligatoire** (décharge exigée, relances) ou facultatif.
+* **Autres chèques du bénéficiaire** : par destination, le Responsable
+  choisit si la remise d'un chèque propose (ou non) les autres chèques « à
+  remettre » du même bénéficiaire — au guichet, dans l'application mobile
+  et dans les suggestions du contrôle par l'IA. Proposés par défaut.
 * **Comptable** : la destination se choisit sur la ligne du chèque, et reste
   modifiable après validation de la demande jusqu'à la remise (bouton 📍 sur
   la ligne, « 📍 Destinations » sur la demande, action groupée sur la liste).

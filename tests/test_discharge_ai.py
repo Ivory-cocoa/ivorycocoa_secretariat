@@ -392,6 +392,22 @@ class TestDischargeCheck(ChequeDeliveryCommon):
                          "Chèque conforme mais pièce absente : à vérifier.")
         self.assertIn("pièce d'identité", delivery.discharge_check_id.reasons)
 
+    def test_aucune_suggestion_si_la_destination_ne_propose_pas(self):
+        """17.0.4.10.0 — autres chèques non proposés : la photo n'est
+        confrontée qu'au chèque choisi."""
+        first, second = self._delivery(), self._delivery(amount=300000.0)
+        first.destination_id.sudo().propose_same_beneficiary = False
+        copies = [self._expected(first)['cheque_copies'][0],
+                  self._expected(second)['cheque_copies'][0]]
+        check, _read = self._run(first, transcription(copies=copies))
+        self.assertEqual(check.line_ids.delivery_id, first)
+        self.assertEqual(check.verdict, 'match')
+        self.assertFalse(check._suggested_deliveries(first))
+        self.assertFalse(check._to_api(first)['suggested_delivery_ids'])
+        self._confirm_with(check, first)
+        self.assertEqual(first.state, 'delivered')
+        self.assertEqual(second.state, 'to_deliver')
+
     def test_suggestion_des_autres_cheques_du_beneficiaire(self):
         first, second = self._delivery(), self._delivery(amount=300000.0)
         copies = [self._expected(first)['cheque_copies'][0],

@@ -116,6 +116,22 @@ class SecretariatChequeDestination(models.Model):
     )
     untracked_count = fields.Integer(
         string="Avant le suivi", compute='_compute_counts')
+    propose_same_beneficiary = fields.Boolean(
+        string="Proposer les autres chèques du bénéficiaire",
+        default=True,
+        tracking=True,
+        help="Coché : quand la secrétaire ouvre un chèque pour le remettre "
+             "(guichet ou application mobile), les autres chèques « à "
+             "remettre » du même bénéficiaire lui sont proposés, à cocher "
+             "pour les remettre ensemble avec une seule décharge ; le "
+             "contrôle par l'IA signale aussi ceux qu'il reconnaît sur la "
+             "décharge.\n"
+             "Décoché : la remise ne présente que le chèque ouvert, sans "
+             "liste ni suggestion. Les chèques restent visibles dans la "
+             "liste du guichet et au tableau de bord, et « Tout remettre » "
+             "(tableau de bord) regroupe toujours les chèques que la "
+             "secrétaire a elle-même choisis.",
+    )
     alert_days = fields.Integer(
         string="Alerte après (jours)",
         default=3,

@@ -129,6 +129,19 @@ class TestMobileApi(HttpCase, ChequeDeliveryCommon):
         self._post('/auth/logout', token=token)
         self.assertEqual(self._get('/me', token).status_code, 401)
 
+    def test_autres_cheques_du_beneficiaire_au_choix(self):
+        """17.0.4.10.0 — ``same_beneficiary`` suit le réglage de la
+        destination : vide quand elle ne propose pas les autres chèques."""
+        first = self._print(self._check())
+        second = self._print(self._check())
+        token = self._login(self.sec_sp)
+        data = self._get('/deliveries/%d' % first.id, token).json()['data']
+        self.assertEqual([d['id'] for d in data['same_beneficiary']], second.ids)
+        self.dest_sp.sudo().propose_same_beneficiary = False
+        data = self._get('/deliveries/%d' % first.id, token).json()['data']
+        self.assertEqual(data['same_beneficiary'], [])
+        self.assertEqual(data['id'], first.id)
+
     def test_refus_metier_explicite(self):
         delivery = self._print(self._check())
         token = self._login(self.sec_sp)

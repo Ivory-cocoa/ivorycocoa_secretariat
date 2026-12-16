@@ -153,13 +153,21 @@ class SecretariatDischargeCheck(models.Model):
     # Création d'un contrôle
     # ------------------------------------------------------------------
     @api.model
-    def _candidates(self, deliveries):
+    def _candidates(self, deliveries, force=False):
         """Chèques auxquels confronter la photo : ceux choisis, plus les
         autres chèques « à remettre » du même bénéficiaire que l'utilisateur
-        voit (une décharge imprimée les regroupe)."""
+        voit (une décharge imprimée les regroupe).
+
+        Une destination peut ne pas proposer ces autres chèques
+        (``propose_same_beneficiary`` décoché) : la remise s'en tient alors
+        aux chèques choisis — ni liste, ni suggestion de l'IA. ``force``
+        ignore ce réglage (chèques que la secrétaire a elle-même demandés
+        ensemble : « Tout remettre »)."""
         Delivery = self.env['secretariat.cheque.delivery']
         others = Delivery.browse()
         for delivery in deliveries:
+            if not force and not delivery.destination_id.sudo().propose_same_beneficiary:
+                continue
             domain = [('state', '=', 'to_deliver'),
                       ('destination_id', '=', delivery.destination_id.id),
                       ('id', 'not in', deliveries.ids)]

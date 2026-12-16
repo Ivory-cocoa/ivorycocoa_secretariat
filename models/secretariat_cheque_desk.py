@@ -176,16 +176,25 @@ class SecretariatChequeDesk(models.AbstractModel):
         }
 
     @api.model
-    def desk_delivery(self, delivery_id):
+    def desk_delivery(self, delivery_id, also_ids=None):
         """Le chèque choisi, ses frères (autres chèques à remettre du même
-        bénéficiaire) et ce que la remise exigera."""
+        bénéficiaire) et ce que la remise exigera.
+
+        Quand la destination ne propose pas les autres chèques du
+        bénéficiaire, seuls restent les frères que la secrétaire a demandés
+        elle-même (``also_ids`` : « Tout remettre » du tableau de bord)."""
         self._check_desk_access()
         delivery = self._deliveries([delivery_id])
         Check = self.env['secretariat.cheque.discharge.check']
-        siblings = Check._candidates(delivery) - delivery
+        proposes = delivery.destination_id.sudo().propose_same_beneficiary
+        siblings = Check._candidates(delivery, force=True) - delivery
+        if not proposes:
+            asked = {int(i) for i in (also_ids or []) if str(i).isdigit()}
+            siblings = siblings.filtered(lambda d: d.id in asked)
         return {
             'delivery': self._item(delivery),
             'siblings': [self._item(d) for d in siblings],
+            'proposes_siblings': proposes,
             'ai_active': bool(Check._ai_active(delivery)),
             'can_act': self._can_act(delivery),
         }

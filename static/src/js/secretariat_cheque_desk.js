@@ -528,7 +528,7 @@ export class SecretariatChequeDesk extends Component {
         }
         this.state.busy = true;
         try {
-            const data = await this.call("desk_delivery", [id]);
+            const data = await this.call("desk_delivery", [id, alsoIds]);
             const flow = freshFlow(this.today);
             flow.delivery = data.delivery;
             flow.siblings = data.siblings;

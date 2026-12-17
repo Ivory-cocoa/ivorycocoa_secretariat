@@ -41,7 +41,7 @@ class ChequeDeliveryCommon(TransactionCase):
         cls.workflow = env.ref('payment_request_validation.default_payment_workflow')
         cls.bank = env['res.bank'].create({
             'name': 'Banque Remise Test', 'bank_acronym': 'BRT',
-            'auto_numbering_enabled': True, 'numbering_policy': 'sequential',
+            'auto_numbering_enabled': False, 'numbering_policy': 'sequential',
             'min_check_number': 1, 'max_check_number': 999999,
             'check_number_length': 7,
         })

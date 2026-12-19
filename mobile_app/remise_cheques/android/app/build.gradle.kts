@@ -59,6 +59,15 @@ android {
                 signingConfigs.getByName("release")
             else
                 signingConfigs.getByName("debug")
+            // R8 renomme les classes de ML Kit : sans proguard-rules.pro, le
+            // scanner de documents plante (NullPointerException) dans l'APK
+            // optimisé alors qu'il fonctionne en débogage.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 }

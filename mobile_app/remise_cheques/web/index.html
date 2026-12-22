@@ -1,46 +1,67 @@
 <!DOCTYPE html>
-<html>
+<html lang="fr">
 <head>
-  <!--
-    If you are serving your web app in a path other than the root, change the
-    href value below to reflect the base path you are serving from.
-
-    The path provided below has to start and end with a slash "/" in order for
-    it to work correctly.
-
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
-
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
-  -->
+  <!-- Remplacé par --base-href à la construction : /secretariat/app/ pour
+       l'application servie par Odoo (voir build_pwa.sh). -->
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="Remise des chèques — secrétariats ICP">
+  <meta name="theme-color" content="#305496">
 
-  <!-- iOS meta tags & icons -->
+  <!-- iPhone : installation sur l'écran d'accueil (Safari › Partager ›
+       « Sur l'écran d'accueil »), plein écran. -->
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="remise_cheques">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Chèques ICP">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
-  <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
-
-  <title>remise_cheques</title>
+  <title>Remise des chèques</title>
   <link rel="manifest" href="manifest.json">
+  <style>
+    html, body { margin: 0; height: 100%; background: #1F3D73; }
+    #chargement { position: fixed; inset: 0; display: flex; align-items: center;
+      justify-content: center; color: #fff; font: 16px -apple-system, system-ui, sans-serif; }
+  </style>
 </head>
 <body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
-
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
+  <div id="chargement">Chargement de Remise des chèques…</div>
+  <script>
+    // Service worker de l'application (sw.js) : le réseau d'abord, la
+    // dernière version reçue en secours, pour ouvrir l'application et
+    // garder les remises en attente sans réseau.
+    //
+    // Quelques secondes après l'ouverture, la page donne au service worker
+    // la liste des fichiers qu'elle a chargés (dont ceux de la toute
+    // première visite, chargés avant lui) : il les garde pour la prochaine
+    // ouverture sans réseau.
+    if ('serviceWorker' in navigator) {
+      var garderEnCache = function () {
+        var sw = navigator.serviceWorker.controller;
+        if (!sw || !window.performance) return;
+        var urls = performance.getEntriesByType('resource').map(function (e) { return e.name; });
+        urls.push(document.baseURI);
+        sw.postMessage({ type: 'cache-urls', urls: urls });
+      };
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').then(function () {
+          if (navigator.serviceWorker.controller) {
+            setTimeout(garderEnCache, 12000);
+          } else {
+            navigator.serviceWorker.addEventListener('controllerchange', function () {
+              setTimeout(garderEnCache, 12000);
+            }, { once: true });
+          }
+        }).catch(function (e) {
+          console.warn('Service worker non enregistré :', e);
+        });
+      });
+    }
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

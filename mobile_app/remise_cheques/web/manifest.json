@@ -1,7 +1,7 @@
 {
-    "name": "remise_cheques",
-    "short_name": "remise_cheques",
-    "start_url": ".",
+    "name": "Remise des chèques",
+    "short_name": "Chèques ICP",
+    "start_url": "./",
     "display": "standalone",
     "background_color": "#1F3D73",
     "theme_color": "#305496",
@@ -31,5 +31,8 @@
             "type": "image/png",
             "purpose": "maskable"
         }
-    ]
+    ],
+    "scope": "./",
+    "id": "./",
+    "lang": "fr"
 }

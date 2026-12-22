@@ -8,19 +8,21 @@ class AppConfig {
 
   /// Version affichée et envoyée au serveur. Doit rester égale à celle de
   /// pubspec.yaml (vérifié par un test).
-  static const String version = '1.3.3';
+  static const String version = '1.4.0';
 
   /// Numéro de build (après le « + » dans pubspec.yaml), comparé au
   /// ``version_code`` publié dans Odoo pour proposer la mise à jour.
-  static const int versionCode = 14;
+  static const int versionCode = 15;
 
   /// Serveur Odoo. Production par défaut ; `--dart-define=BASE_URL=…` pour un
-  /// serveur d'essai (build_apk.sh produit alors un APK « (test) »).
+  /// serveur d'essai (build_apk.sh produit alors un APK « (test) »). Version
+  /// web (PWA) : le serveur qui la sert (même origine que l'API).
   static const String _baseUrlOverride = String.fromEnvironment('BASE_URL');
   static const String productionUrl = 'https://odoo.ivorycocoa.ci';
 
   static String get baseUrl {
     if (_baseUrlOverride.isNotEmpty) return _baseUrlOverride;
+    if (kIsWeb) return Uri.base.origin;
     return productionUrl;
   }
 

@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
@@ -12,6 +13,8 @@ import '../core/format.dart';
 import '../core/models.dart';
 import '../core/outbox.dart';
 import '../core/session.dart';
+import '../core/web_app.dart';
+import '../core/web_release.dart';
 import 'app_scope.dart';
 import 'delivery_screen.dart';
 import 'drafts_screen.dart';
@@ -44,6 +47,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// Téléchargement de la mise à jour : garde sa progression quand /me est
   /// relu (retour au premier plan, actualisation).
   final _updater = ApkUpdater();
+
+  /// Version web (PWA) : version publiée sur le serveur (`version.json`).
+  WebRelease? _webRelease;
+  bool _reloading = false;
 
   /// Relit /me toutes les heures, application ouverte : la banderole de mise à
   /// jour apparaît sans redémarrage, et son lien (signé 24 h) reste valable.
@@ -108,6 +115,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _loadMe() async {
+    if (kIsWeb) {
+      fetchPublishedWebRelease().then((release) {
+        if (mounted && release != null) setState(() => _webRelease = release);
+      });
+    }
     try {
       final me = await AppScope.of(context).api.me();
       if (mounted) {
@@ -197,9 +209,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _me != null &&
         _me!.minAppVersion.isNotEmpty &&
         compareVersions(AppConfig.version, _me!.minAppVersion) < 0;
-    final update = _me?.update;
+    // Web : la mise à jour est un rechargement (pas d'APK).
+    final update = kIsWeb ? null : _me?.update;
     final updateAvailable =
         update != null && update.isNewerThan(AppConfig.versionCode);
+    final webUpdate = _webRelease;
+    final webUpdateAvailable =
+        webUpdate != null && webUpdate.isNewerThan(AppConfig.versionCode);
 
     return Scaffold(
       appBar: AppBar(
@@ -253,8 +269,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           title: 'Mettez l’application à jour',
                           body:
                               'Cette version (${AppConfig.version}) n’est plus acceptée : '
-                              'installez la version ${_me!.minAppVersion} ou plus récente'
-                              '${updateAvailable ? ' avec « Mettre à jour » ci-dessous.' : '.'}',
+                              '${kIsWeb ? 'rechargez-la pour passer à' : 'installez'} la version ${_me!.minAppVersion} ou plus récente'
+                              '${updateAvailable || webUpdateAvailable ? ' avec « Mettre à jour » ci-dessous.' : '.'}',
+                        ),
+                      ),
+                    if (webUpdateAvailable)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Banner2(
+                          tone: Tone.info,
+                          icon: Icons.system_update,
+                          title:
+                              'Nouvelle version ${webUpdate.version} disponible',
+                          body: 'Les remises en attente sont conservées.',
+                          action: FilledButton(
+                            onPressed: _reloading
+                                ? null
+                                : () {
+                                    setState(() => _reloading = true);
+                                    reloadForUpdate();
+                                  },
+                            child: const Text('Mettre à jour'),
+                          ),
+                        ),
+                      ),
+                    if (kIsWeb && !isInstalledWebApp)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 12),
+                        child: Banner2(
+                          tone: Tone.warning,
+                          icon: Icons.add_to_home_screen,
+                          title:
+                              'Installez l’application sur l’écran d’accueil',
+                          body:
+                              'Sur iPhone : Safari › Partager › « Sur l’écran d’accueil ». '
+                              'Sinon, Safari peut effacer les remises en attente '
+                              'après quelques jours sans visite.',
                         ),
                       ),
                     if (updateAvailable)

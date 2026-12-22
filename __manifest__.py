@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.16.0',
+    'version': '17.0.4.17.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -156,6 +156,18 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
 * **Guide d'utilisation en ligne** (Chèques › Guide d'utilisation, bouton
   « ? » du guichet) : le guide de la secrétaire, captures à l'appui, servi
   par le module à toute personne connectée — jamais en accès public.
+* **Application web pour iPhone** (Configuration › Application web
+  (iPhone)) : la même application que l'APK, construite pour le navigateur
+  (``mobile_app/remise_cheques/build_pwa.sh``), déposée en archive zip puis
+  publiée ; Odoo la sert à l'adresse ``/secretariat/app/``. Sur l'iPhone :
+  Safari › Partager › « Sur l'écran d'accueil ». Une seule version est en
+  ligne : l'archive est vérifiée au dépôt (fichiers attendus, adresse de
+  base, version) et le retour à une version précédente se fait en la
+  republiant. L'application s'ouvre sans réseau, garde les remises en
+  attente sur le téléphone (photos comprises) et propose « Mettre à jour »
+  dès qu'une nouvelle version est publiée. « Envoyer le lien » adresse par
+  e-mail le lien et les étapes d'installation ; le QR code de la version
+  publiée s'ouvre avec l'appareil photo de l'iPhone.
 * **Tableau de bord** de la remise, recherche des chèques et des décharges
   (aperçu en un clic), analyse des délais.
 * **Relances** : délais d'alerte et critique par destination ; chaque matin,
@@ -223,6 +235,7 @@ Profils et fonctionnalités
         'views/secretariat_cheque_delivery_views.xml',
         'views/secretariat_courier_views.xml',
         'views/secretariat_stamp_agent_views.xml',
+        'views/secretariat_pwa_release_views.xml',
         'views/secretariat_cheque_dashboard_views.xml',
         'views/payment_request_check_views.xml',
         'views/secretariat_discharge_check_views.xml',
@@ -237,6 +250,7 @@ Profils et fonctionnalités
         'wizards/secretariat_cheque_wizards_views.xml',
         'wizards/secretariat_access_wizard_views.xml',
         'wizards/secretariat_discharge_settings_wizard_views.xml',
+        'wizards/secretariat_pwa_invite_wizard_views.xml',
         # Menus (en dernier : référencent les actions ci-dessus)
         'views/secretariat_menu_views.xml',
         'data/secretariat_mobile_app_data.xml',

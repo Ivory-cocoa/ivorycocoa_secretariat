@@ -241,6 +241,16 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
              "alors) : laissé vide, il est lu sur la décharge jointe, puis "
              "proposé.")
     recipient_phone = fields.Char(string="Téléphone")
+    supplier_id = fields.Many2one(
+        'res.partner', compute='_compute_summary',
+        help="Le fournisseur des chèques, s'il n'y en a qu'un.")
+    courier_id = fields.Many2one(
+        'secretariat.courier', string="Coursier habituel",
+        domain="[('partner_id', '=', supplier_id), ('state', '!=', 'blocked')]",
+        help="Choisissez le coursier s'il est déjà venu pour ce fournisseur : "
+             "son nom et son téléphone sont repris.")
+    courier_message = fields.Text(compute='_compute_courier_message')
+    courier_blocked = fields.Boolean(compute='_compute_courier_message')
     default_recipient_name = fields.Char(readonly=True)
     identity_message = fields.Text(
         readonly=True,
@@ -278,12 +288,41 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
             wizard.several_beneficiaries = len(deliveries.mapped('partner_id')) > 1
             wizard.discharge_required = any(deliveries.mapped('tracking_required'))
             wizard.id_required_with_stamp = deliveries._id_required(True)
+            suppliers = deliveries.sudo().mapped('partner_id.commercial_partner_id')
+            wizard.supplier_id = suppliers if len(suppliers) == 1 else False
             totals = []
             for currency in deliveries.mapped('currency_id'):
                 amount = sum(deliveries.filtered(
                     lambda d: d.currency_id == currency).mapped('amount'))
                 totals.append(format_amount(self.env, amount, currency))
             wizard.total_display = " + ".join(totals)
+
+    @api.onchange('courier_id')
+    def _onchange_courier_id(self):
+        if self.courier_id:
+            courier = self.courier_id.sudo()
+            self.recipient_name = courier.name
+            if courier.phone:
+                self.recipient_phone = courier.phone
+
+    @api.depends('recipient_name', 'recipient_phone', 'recipient_id_number',
+                 'supplier_stamp', 'courier_id', 'delivery_ids')
+    def _compute_courier_message(self):
+        Courier = self.env['secretariat.courier']
+        for wizard in self:
+            messages, blocked = [], False
+            if (wizard.recipient_name or '').strip():
+                for supplier, group in wizard.delivery_ids._by_supplier().items():
+                    status = Courier._status(
+                        supplier, wizard.recipient_name, wizard.recipient_phone or '',
+                        wizard.recipient_id_number or '', wizard.supplier_stamp,
+                        expected_names=[n for d in group for n in d._stamp_expected_names()],
+                        courier_id=wizard.courier_id.id or None)
+                    blocked = blocked or status['blocked']
+                    if status['message']:
+                        messages.append(status['message'])
+            wizard.courier_message = "\n".join(dict.fromkeys(messages)) or False
+            wizard.courier_blocked = blocked
 
     @api.depends('supplier_stamp', 'delivery_ids')
     def _compute_id_required(self):
@@ -391,7 +430,8 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
             parts.append(_("La photocopie de la pièce est peu lisible : relisez chaque caractère."))
         if not (self.recipient_name or '').strip():
             parts.append(_("Indiquez le nom de la personne qui reçoit le chèque (le "
-                           "coursier, ou le fournisseur lui-même)."))
+                           "coursier, ou le fournisseur lui-même) : demandez-le-lui, "
+                           "ou choisissez-le parmi les coursiers habituels."))
         if filled:
             parts.append(_("Comparez avec la pièce présentée, corrigez au besoin, "
                            "puis confirmez."))
@@ -424,7 +464,8 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
                 self.identity_message = "\n".join(filter(None, [
                     self.identity_message,
                     _("Indiquez le nom de la personne qui reçoit le chèque (le "
-                      "coursier, ou le fournisseur lui-même), puis confirmez.")]))
+                      "coursier, ou le fournisseur lui-même : demandez-le-lui, ou "
+                      "choisissez-le parmi les coursiers habituels), puis confirmez.")]))
                 return self._reopen()
             if deliveries._id_required(self.supplier_stamp) \
                     and len(id_number_key(self.recipient_id_number)) < ID_NUMBER_MIN_CHARS:
@@ -455,12 +496,13 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
                 deliveries, self.delivered_date, self.recipient_name,
                 self.recipient_id_number, self.recipient_phone,
                 reason=self.override_reason, note=self.note,
-                supplier_stamp=self.supplier_stamp)
+                supplier_stamp=self.supplier_stamp, courier_id=self.courier_id.id or None)
         else:
             deliveries._confirm_delivery(
                 self.delivered_date, self.recipient_name, self.recipient_id_number,
                 self.recipient_phone, uploads, note=self.note,
-                identity={'source': 'manual'}, supplier_stamp=self.supplier_stamp)
+                identity={'source': 'manual'}, supplier_stamp=self.supplier_stamp,
+                courier_id=self.courier_id.id or None)
         # Les copies sont rattachées aux remises : les dépôts temporaires
         # de l'assistant n'ont plus d'usage.
         files.unlink()

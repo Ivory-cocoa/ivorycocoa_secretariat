@@ -15,5 +15,7 @@ from . import payment_request_check
 from . import report_cheque_discharge
 from . import discharge_reader
 from . import secretariat_discharge_check
+from . import res_partner
+from . import secretariat_courier
 from . import secretariat_mobile_auth
 from . import secretariat_cheque_desk

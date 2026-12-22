@@ -152,7 +152,7 @@ footer { color: var(--muted); font-size: 13.5px; margin-top: 60px; padding-top: 
 <ul>
     <li>la <b>photocopie du chèque</b>, en entier (numéro, montant, bénéficiaire et la ligne de chiffres du bas lisibles) ;</li>
     <li>le <b>cachet du fournisseur</b>, apposé à l'encre sur la feuille, à côté du chèque ;</li>
-    <li>la <b>signature du coursier au stylo</b> (bleu de préférence), avec son nom, la date et la mention « Reçu le chèque ci-dessus ».</li>
+    <li>la <b>signature du coursier au stylo</b> (bleu de préférence). Son nom n'y figure pas : vous le lui demandez.</li>
 </ul>
 <p><b>Le coursier n'a pas de cachet ?</b> On lui demande sa pièce d'identité (CNI, passeport…) et on met sa <b>photocopie</b> sur la même feuille, à la place du cachet. Son numéro est alors exigé dans Odoo.</p>
 <div class="box warn"><b class="t">Seuls le cachet et la signature ajoutés sur la feuille comptent.</b>La signature et le cachet d'ICP imprimés sur le chèque, comme la signature de la carte d'identité, sont reproduits par la photocopie : ils ne valent ni cachet du fournisseur, ni signature du coursier.</div>
@@ -257,12 +257,14 @@ footer { color: var(--muted); font-size: 13.5px; margin-top: 60px; padding-top: 
 <h3>Étape 4 — Qui le reçoit</h3>
 <p>Dites d'abord si la décharge porte <b>le cachet du fournisseur</b> : la réponse est déjà choisie quand Odoo a reconnu le cachet du bénéficiaire ; vérifiez-la de vos yeux.</p>
 <ul>
-    <li><b>Oui, cachet du fournisseur</b> : saisissez le nom du coursier (souvent déjà lu sur la décharge) et son téléphone. La pièce d'identité est facultative.</li>
+    <li><b>Oui, cachet du fournisseur</b> : saisissez le nom du coursier et son téléphone. La pièce d'identité est facultative.</li>
     <li><b>Non : pièce d'identité du coursier</b> : le numéro de sa pièce est exigé. Celui lu sur la photocopie est déjà rempli : <b>comparez-le avec la pièce qu'il vous présente</b>, corrigez ce qui a été mal lu, puis cochez <b>« J'ai comparé ces informations… »</b>.</li>
 </ul>
-<p>Saisissez le nom <b>du coursier</b>, pas celui du fournisseur : c'est lui qui signe la décharge.</p>
+<p>Le coursier n'écrit pas son nom sur la décharge : <b>demandez-le-lui</b> (son nom à lui, pas celui du fournisseur). S'il est déjà venu pour ce fournisseur, il figure sous <b>« Déjà venus pour… »</b> : touchez son nom, son téléphone est repris. Vérifiez quand même que c'est bien lui.</p>
+<div class="box warn"><b class="t">Coursier à confirmer.</b>Un coursier pas encore confirmé (il vient pour la première fois, par exemple) qui se présente <b>sans le cachet du fournisseur</b> : Odoo vous prévient avant la confirmation. Vérifiez bien sa pièce d'identité ; en cas de doute, appelez le fournisseur. Le Responsable du secrétariat est averti et confirme ensuite ce coursier auprès du fournisseur.</div>
+<div class="box warn"><b class="t">Coursier écarté.</b>Si le Responsable a écarté une personne pour ce fournisseur, son nom apparaît en rouge : ne lui remettez pas le chèque. Odoo refuse la remise, même si le nom est saisi autrement (même pièce ou même téléphone).</div>
 <figure><img src="/secretariat/guide/img/guichet_qui.jpg" alt="Guichet, étape 4 : qui reçoit le chèque" loading="lazy" width="1600" height="1120">
-<figcaption>Cachet du fournisseur reconnu : la pièce d'identité devient facultative.</figcaption></figure>
+<figcaption>Cachet du fournisseur reconnu : la pièce d'identité devient facultative. Les coursiers déjà venus sont proposés ; une personne écartée apparaît en rouge.</figcaption></figure>
 
 <h3>Étape 5 — Confirmation</h3>
 <p>Relisez le résumé, ajoutez une observation si besoin, cochez <b>« Je confirme avoir remis ce chèque en main propre… »</b> puis <span class="btn g">✓ Confirmer la remise</span>.</p>
@@ -278,7 +280,7 @@ footer { color: var(--muted); font-size: 13.5px; margin-top: 60px; padding-top: 
 <ol class="steps">
     <li>À l'accueil, touchez le chèque (ou cherchez-le), puis <span class="btn p">Remettre</span>.</li>
     <li><b>Photo de la décharge</b> : lisez les conseils, <span class="btn p">Prendre la photo</span> — toute la feuille dans le cadre, à plat, bien éclairée. Une photo floue est refusée tout de suite : reprenez-la. Puis <span class="btn p">Lire et contrôler la décharge</span>.</li>
-    <li><b>Contrôle et identité</b> : vérifiez le bandeau, comparez le nom et la pièce lus avec la pièce présentée, ajoutez le téléphone, cochez « J'ai comparé… » puis <span class="btn p">Confirmer la remise</span>.</li>
+    <li><b>Contrôle et identité</b> : vérifiez le bandeau, dites si la décharge porte le cachet du fournisseur, touchez le coursier s'il est déjà venu (sinon demandez son nom), ajoutez le téléphone ; sans cachet, comparez la pièce lue avec la pièce présentée et cochez « J'ai comparé… ». Puis <span class="btn p">Confirmer la remise</span>.</li>
 </ol>
 <div class="phones">
     <figure class="phone"><img src="/secretariat/guide/img/app_fiche.jpg" alt="Application : fiche du chèque" loading="lazy" width="600" height="1231"><figcaption>La fiche du chèque et le bouton « Remettre ».</figcaption></figure>
@@ -334,6 +336,9 @@ footer { color: var(--muted); font-size: 13.5px; margin-top: 60px; padding-top: 
 <p>Chaque matin, Odoo crée une activité pour chaque chèque devenu critique et envoie un récapitulatif des retards. Elles disparaissent quand le chèque est remis.</p></details>
 <details><summary>Mettre l'application à jour</summary>
 <p>Quand une nouvelle version est publiée, une banderole l'annonce en haut de l'application : touchez <b>Mettre à jour</b>, autorisez l'installation si Android le demande, puis appuyez de nouveau sur <b>Mettre à jour</b>. Vous restez connectée.</p></details>
+<details><summary>Le Responsable : coursiers et noms de cachet</summary>
+<p><b>Chèques › Coursiers des fournisseurs</b> liste les personnes qui ont retiré des chèques, fournisseur par fournisseur. Un coursier venu sans cachet et pas encore confirmé est <b>« À confirmer »</b> : une activité vous le rappelle. Appelez le fournisseur, puis <span class="btn">Confirmer</span>, ou <span class="btn">Écarter</span> avec le motif (la remise lui sera refusée). Un coursier venu avec le cachet du fournisseur est confirmé d'office.</p>
+<p>Le cachet d'un fournisseur porte parfois un autre nom que sa fiche (nom commercial, sigle). Sur la remise, <span class="btn">Reconnaître ce cachet</span> ajoute ce nom à la fiche du fournisseur (onglet <b>Secrétariat</b>) : les décharges suivantes seront reconnues.</p></details>
 <details><summary>Une remise confirmée par erreur</summary>
 <p>Vous ne pouvez pas annuler une remise vous-même. Prévenez le Responsable du secrétariat : lui seul peut l'annuler.</p></details>
 </section>

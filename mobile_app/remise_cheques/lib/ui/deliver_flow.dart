@@ -70,6 +70,9 @@ class _DeliverFlowState extends State<DeliverFlow> {
   /// tant que la secrétaire n'a pas choisi elle-même.
   bool _stamp = false;
   bool _stampTouched = false;
+
+  /// Coursier choisi parmi ceux déjà venus pour ce fournisseur.
+  int? _courierId;
   final List<_Photo> _photos = [];
   bool _analyzing = false;
   String _uuid = randomId();
@@ -94,6 +97,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
       _idNumber.text = draft.recipient.idNumber;
       _stamp = draft.recipient.stamp;
       _stampTouched = true;
+      _courierId = draft.recipient.courierId;
       _phone.text = draft.recipient.phone;
       _note.text = draft.note;
       _date = draft.recipient.date;
@@ -118,7 +122,49 @@ class _DeliverFlowState extends State<DeliverFlow> {
     phone: _phone.text.trim(),
     date: _date,
     stamp: _stamp,
+    courierId: _chosenCourier?.id,
   );
+
+  /// Le coursier choisi, tant que le nom saisi est encore le sien.
+  Courier? get _chosenCourier {
+    for (final c in _d.usualCouriers) {
+      if (c.id == _courierId &&
+          Courier.nameKey(c.name) == Courier.nameKey(_name.text)) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  /// Coursier écarté par le Responsable qui ressemble à la personne saisie.
+  Courier? get _blockedMatch {
+    for (final c in _d.blockedCouriers) {
+      if (c.matches(_name.text, _phone.text)) return c;
+    }
+    return null;
+  }
+
+  /// Sans cachet, une personne qui n'est pas un coursier confirmé de ce
+  /// fournisseur : vigilance (le serveur décide et avertit le Responsable).
+  bool get _courierVigilance {
+    if (_stamp || _name.text.trim().length < 3) return false;
+    if (Courier.nameKey(_name.text) == Courier.nameKey(_d.beneficiary)) {
+      return false;
+    }
+    final known =
+        _chosenCourier ??
+        _d.usualCouriers
+            .where((c) => c.matches(_name.text, _phone.text))
+            .firstOrNull;
+    return known == null || !known.confirmed;
+  }
+
+  void _chooseCourier(Courier c) => setState(() {
+    _courierId = c.id;
+    _name.text = c.name;
+    if (c.phone.isNotEmpty) _phone.text = c.phone;
+    _error = null;
+  });
 
   /// Pièce d'identité exigée : pas de cachet du fournisseur, ou destination
   /// qui l'exige à chaque remise.
@@ -202,6 +248,11 @@ class _DeliverFlowState extends State<DeliverFlow> {
 
   bool _identityValid() {
     if (!(_form.currentState?.validate() ?? false)) return false;
+    final blocked = _blockedMatch;
+    if (blocked != null) {
+      setState(() => _error = blocked.blockedMessage);
+      return false;
+    }
     if (_needsCompare && !_compared) {
       setState(
         () => _error = 'Comparez avec la pièce présentée, puis cochez la case.',
@@ -575,6 +626,46 @@ class _DeliverFlowState extends State<DeliverFlow> {
           style: TextStyle(color: context.colors.onSurfaceVariant),
         ),
       ),
+      if (_d.usualCouriers.isNotEmpty) ...[
+        Text(
+          'Déjà venus pour ${_d.partnerName.isEmpty ? _d.beneficiary : _d.partnerName}',
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            for (final c in _d.usualCouriers)
+              ChoiceChip(
+                avatar: Icon(
+                  c.confirmed ? Icons.verified_user : Icons.help_outline,
+                  size: 18,
+                ),
+                label: Text(
+                  c.phone.isEmpty ? c.name : '${c.name} · ${c.phone}',
+                ),
+                tooltip: c.confirmed
+                    ? '${c.count} chèque(s) retiré(s)'
+                    : 'Pas encore confirmé par le Responsable',
+                selected: _chosenCourier?.id == c.id,
+                onSelected: (_) => _chooseCourier(c),
+              ),
+          ],
+        ),
+        const SizedBox(height: 14),
+      ],
+      if (_d.blockedCouriers.isNotEmpty) ...[
+        Banner2(
+          tone: Tone.danger,
+          icon: Icons.block,
+          title: 'Ne remettez pas le chèque à :',
+          body:
+              '${_d.blockedCouriers.map((c) => c.phone.isEmpty ? c.name : '${c.name} (${c.phone})').join(', ')}'
+              ' — écarté(s) par le Responsable.',
+        ),
+        const SizedBox(height: 14),
+      ],
       if (read != null) ...[
         Banner2(
           tone: Tone.info,
@@ -611,7 +702,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
         decoration: const InputDecoration(
           labelText: 'Nom et prénoms *',
           helperText:
-              'La personne présente (le coursier), qui signe la décharge',
+              'Demandez-le au coursier : il ne l’écrit pas sur la décharge',
           prefixIcon: Icon(Icons.person),
         ),
         validator: (v) => (v ?? '').trim().length < 3
@@ -674,11 +765,32 @@ class _DeliverFlowState extends State<DeliverFlow> {
       TextFormField(
         controller: _phone,
         keyboardType: TextInputType.phone,
+        onChanged: (_) => setState(() {}),
         decoration: const InputDecoration(
           labelText: 'Téléphone',
           prefixIcon: Icon(Icons.phone_outlined),
         ),
       ),
+      if (_blockedMatch != null) ...[
+        const SizedBox(height: 10),
+        Banner2(
+          tone: Tone.danger,
+          icon: Icons.block,
+          title: 'Coursier écarté',
+          body: _blockedMatch!.blockedMessage,
+        ),
+      ] else if (_courierVigilance) ...[
+        const SizedBox(height: 10),
+        const Banner2(
+          tone: Tone.warning,
+          icon: Icons.person_search,
+          title: 'Coursier à confirmer',
+          body:
+              'Il n’est pas encore confirmé pour ce fournisseur et la décharge '
+              'n’a pas le cachet : vérifiez bien sa pièce d’identité. En cas de '
+              'doute, appelez le fournisseur. Le Responsable sera averti.',
+        ),
+      ],
       const SizedBox(height: 14),
       ListTile(
         contentPadding: EdgeInsets.zero,

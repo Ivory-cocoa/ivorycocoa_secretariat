@@ -242,6 +242,7 @@ class ApiClient {
       'recipient_name': recipient.name,
       'recipient_id_number': recipient.idNumber,
       'supplier_stamp': recipient.stamp,
+      if (recipient.courierId != null) 'courier_id': recipient.courierId,
       'recipient_phone': recipient.phone,
       'reason': reason,
       'note': note,

@@ -85,6 +85,8 @@ function emptyRecipient(today) {
         // La décharge porte le cachet du fournisseur (prérempli par la
         // lecture tant que la secrétaire n'a pas touché la case).
         stamp: false, stampTouched: false,
+        // Coursier choisi parmi les coursiers habituels du fournisseur.
+        courierId: null,
         // Identité lue sur la décharge (null : rien de lu, saisie à la main)
         // et « j'ai comparé avec la pièce présentée ».
         proposed: null, compared: false,
@@ -101,6 +103,10 @@ function freshFlow(today) {
         rules: { ai_active: false, discharge_required: true, total_display: "", count: 0, min_date: false,
             id_required_with_stamp: false },
         recipient: emptyRecipient(today),
+        // Coursiers habituels du fournisseur (et ceux qui sont écartés), et
+        // ce que le registre dit de la personne saisie (avant l'étape 5).
+        couriers: [],
+        courierStatus: null,
         checklist: { copy: false, stamp: false, signature: false, clear: false },
         files: [],
         check: null,
@@ -548,6 +554,7 @@ export class SecretariatChequeDesk extends Component {
             const flow = freshFlow(this.today);
             flow.delivery = data.delivery;
             flow.siblings = data.siblings;
+            flow.couriers = data.couriers || [];
             flow.canAct = data.can_act;
             // Chèques du même bénéficiaire demandés ensemble (« Tout remettre »).
             const siblingIds = new Set(data.siblings.map((s) => s.id));
@@ -787,6 +794,21 @@ export class SecretariatChequeDesk extends Component {
         if (this.recipientErrors.length) {
             return;
         }
+        // Registre des coursiers : écarté → la remise sera refusée ; à
+        // confirmer et sans cachet → vigilance, le Responsable sera averti.
+        this.state.busy = true;
+        try {
+            const r = flow.recipient;
+            flow.courierStatus = await this.call("desk_courier_status", [
+                flow.chosenIds, r.name.trim(), (r.phone || "").trim(), this.idNumberValue,
+                Boolean(r.stamp), this.chosenCourier ? this.chosenCourier.id : null]);
+        } finally {
+            this.state.busy = false;
+        }
+        if (flow.courierStatus.blocked) {
+            this.notification.add(flow.courierStatus.message, { type: "danger", sticky: true });
+            return;
+        }
         if (this.controlled) {
             // La pièce validée est confrontée à celle lue sur la décharge :
             // la décision finale (justification ou non) en tient compte.
@@ -803,6 +825,48 @@ export class SecretariatChequeDesk extends Component {
         if (this.decision === "reason") {
             setTimeout(() => this.reasonRef.el && this.reasonRef.el.focus(), 0);
         }
+    }
+
+    // Coursiers habituels -----------------------------------------------
+    get usualCouriers() {
+        return (this.flow.couriers || []).filter((c) => c.state !== "blocked");
+    }
+
+    get blockedCouriers() {
+        return (this.flow.couriers || []).filter((c) => c.state === "blocked");
+    }
+
+    /** Le coursier choisi (ou dont le nom est saisi tel quel), tant que
+     *  le nom saisi est encore le sien. */
+    get chosenCourier() {
+        const r = this.flow.recipient;
+        const usual = this.usualCouriers;
+        const typed = plain(r.name);
+        if (!typed) {
+            return null;
+        }
+        const chosen = usual.find((c) => c.id === r.courierId);
+        if (chosen && plain(chosen.name) === typed) {
+            return chosen;
+        }
+        const same = usual.filter((c) => plain(c.name) === typed);
+        return same.length === 1 ? same[0] : null;
+    }
+
+    chooseCourier(courier) {
+        const r = this.flow.recipient;
+        r.courierId = courier.id;
+        r.name = courier.name;
+        if (courier.phone) {
+            r.phone = courier.phone;
+        }
+        r.mode = courier.supplier_self ? "self" : "proxy";
+        this.flow.courierStatus = null;
+    }
+
+    get courierVigilance() {
+        const status = this.flow.courierStatus;
+        return status && status.vigilance ? status.message : "";
     }
 
     recipientBack() {
@@ -1350,6 +1414,7 @@ export class SecretariatChequeDesk extends Component {
             recipient_id_number: this.idNumberValue,
             recipient_id_kind: r.idType,
             supplier_stamp: Boolean(r.stamp),
+            courier_id: this.chosenCourier ? this.chosenCourier.id : false,
             recipient_phone: (r.phone || "").trim(),
             note: (flow.note || "").trim(),
         };

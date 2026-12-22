@@ -436,6 +436,8 @@ class SecretariatMobileApi(http.Controller):
     def delivery(self, delivery_id, user=None, **kw):
         delivery = self._delivery(delivery_id)
         data = delivery_to_api(delivery)
+        # Coursiers habituels du fournisseur (et ceux qui sont écartés).
+        data['couriers'] = request.env['secretariat.courier']._for_deliveries(delivery)
         data['same_beneficiary'] = [
             delivery_to_api(d) for d in request.env['secretariat.cheque.discharge.check']
             ._candidates(delivery) if d != delivery]
@@ -541,7 +543,8 @@ class SecretariatMobileApi(http.Controller):
             # Absent (application d'avant 1.2.0) : pas de cachet, pièce exigée.
             supplier_stamp=bool(_stamp_flag(data.get('supplier_stamp'))),
             reason=data.get('reason') or False,
-            note=(data.get('note') or '').strip() or False)
+            note=(data.get('note') or '').strip() or False,
+            courier_id=_ids(data.get('courier_id'))[0] if _ids(data.get('courier_id')) else None)
         return ok({'items': [delivery_to_api(d) for d in deliveries], **result})
 
     @_route('/attachments/<int:attachment_id>', ['GET'])

@@ -148,7 +148,12 @@ class Delivery {
       sameBeneficiary = [
         for (final d in (j['same_beneficiary'] as List? ?? const []))
           Delivery.fromJson(d as Map<String, dynamic>),
-      ];
+      ],
+      couriers = [
+        for (final c in (j['couriers'] as List? ?? const []))
+          Courier.fromJson(c as Map<String, dynamic>),
+      ],
+      courierVigilance = _b(j['courier_vigilance']);
 
   final int id;
   final String name;
@@ -195,11 +200,113 @@ class Delivery {
   final String note;
   final List<Delivery> sameBeneficiary;
 
+  /// Coursiers déjà venus pour ce fournisseur (fiche du chèque seulement) ;
+  /// les écartés par le Responsable y figurent aussi.
+  final List<Courier> couriers;
+
+  /// Remis à un coursier pas encore confirmé, venu sans le cachet.
+  final bool courierVigilance;
+
+  List<Courier> get usualCouriers => couriers.where((c) => !c.blocked).toList();
+  List<Courier> get blockedCouriers =>
+      couriers.where((c) => c.blocked).toList();
+
   bool get toDeliver => state == 'to_deliver';
   bool get delivered => state == 'delivered';
   bool get received => receivedDate != null;
   bool get aiActive => aiMode != 'off';
   bool get idAlwaysRequired => idPolicy == 'always';
+}
+
+/// Personne déjà venue retirer les chèques d'un fournisseur (registre des
+/// coursiers d'Odoo).
+class Courier {
+  Courier.fromJson(Map<String, dynamic> j)
+    : id = _i(j['id']),
+      name = _s(j['name']),
+      phone = _s(j['phone']),
+      idHint = _s(j['id_hint']),
+      state = _s(j['state']),
+      stateLabel = _s(j['state_label']),
+      supplierSelf = _b(j['supplier_self']),
+      lastDate = _date(j['last_date']),
+      count = _i(j['count']),
+      blockedMessage = _s(j['blocked_message']);
+
+  final int id;
+  final String name;
+  final String phone;
+
+  /// Fin du numéro de sa dernière pièce (« …2345 ») : la pièce présentée
+  /// fait foi.
+  final String idHint;
+
+  /// to_confirm, confirmed, blocked.
+  final String state;
+  final String stateLabel;
+  final bool supplierSelf;
+  final DateTime? lastDate;
+  final int count;
+  final String blockedMessage;
+
+  bool get blocked => state == 'blocked';
+  bool get confirmed => state == 'confirmed';
+
+  /// Même personne que le nom (et le téléphone) saisis ? Règle simple, à
+  /// titre d'avertissement : le serveur décide.
+  bool matches(String typedName, String typedPhone) {
+    final phoneDigits = _phoneKey(typedPhone);
+    if (phoneDigits.isNotEmpty && phoneDigits == _phoneKey(phone)) {
+      return true;
+    }
+    return nameKey(typedName).isNotEmpty && nameKey(typedName) == nameKey(name);
+  }
+
+  static String nameKey(String value) {
+    const accents = {
+      'À': 'A',
+      'Â': 'A',
+      'Ä': 'A',
+      'Ç': 'C',
+      'É': 'E',
+      'È': 'E',
+      'Ê': 'E',
+      'Ë': 'E',
+      'Î': 'I',
+      'Ï': 'I',
+      'Ô': 'O',
+      'Ö': 'O',
+      'Ù': 'U',
+      'Û': 'U',
+      'Ü': 'U',
+    };
+    // « N’Guessan » = « NGuessan » : l'apostrophe ne sépare pas les mots.
+    final upper = value
+        .replaceAll(RegExp('[’\'`]'), '')
+        .toUpperCase()
+        .split('')
+        .map((c) => accents[c] ?? c);
+    final words =
+        upper
+            .join()
+            .split(RegExp(r'[^A-Z0-9]+'))
+            .where((w) => w.isNotEmpty)
+            .toList()
+          ..sort();
+    return words.join(' ');
+  }
+
+  static String _phoneKey(String value) {
+    var digits = value.replaceAll(RegExp(r'\D'), '');
+    for (final prefix in ['00225', '225']) {
+      if (digits.startsWith(prefix) && digits.length - prefix.length >= 8) {
+        digits = digits.substring(prefix.length);
+        break;
+      }
+    }
+    if (digits.length < 8) return '';
+    return digits.length > 10 ? digits.substring(digits.length - 10) : digits;
+  }
 }
 
 class DeliveryPage {
@@ -471,12 +578,14 @@ class RecipientInfo {
     required this.phone,
     required this.date,
     this.stamp = false,
+    this.courierId,
   });
 
   factory RecipientInfo.fromJson(Map<String, dynamic> j) => RecipientInfo(
     name: _s(j['name']),
     idNumber: _s(j['id_number']),
     stamp: _b(j['stamp']),
+    courierId: j['courier_id'] == null ? null : _i(j['courier_id']),
     phone: _s(j['phone']),
     date: DateTime.tryParse(_s(j['date'])) ?? DateTime.now(),
   );
@@ -489,6 +598,9 @@ class RecipientInfo {
   /// La décharge porte le cachet du fournisseur.
   final bool stamp;
 
+  /// Coursier choisi parmi les coursiers habituels du fournisseur.
+  final int? courierId;
+
   String get dateIso =>
       '${date.year.toString().padLeft(4, '0')}-'
       '${date.month.toString().padLeft(2, '0')}-'
@@ -498,6 +610,7 @@ class RecipientInfo {
     'name': name,
     'id_number': idNumber,
     'stamp': stamp,
+    'courier_id': courierId,
     'phone': phone,
     'date': dateIso,
   };

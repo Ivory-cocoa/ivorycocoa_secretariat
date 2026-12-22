@@ -25,6 +25,11 @@ class ResPartner(models.Model):
              "Les décharges qui portent ce cachet sont alors reconnues. Un nom "
              "n'habilite qu'un seul fournisseur : ni le cachet d'un autre "
              "fournisseur, ni le nom d'un autre fournisseur, ni celui d'ICP.")
+    secretariat_stamp_agent_ids = fields.Many2many(
+        'secretariat.stamp.agent', 'secretariat_stamp_agent_supplier_rel',
+        'partner_id', 'agent_id', string="Mandataires habilités",
+        help="Mandataires (courtiers…) dont le cachet peut retirer les chèques "
+             "de ce fournisseur, en plus du sien.")
     secretariat_courier_ids = fields.One2many(
         'secretariat.courier', 'partner_id', string="Coursiers")
     secretariat_courier_count = fields.Integer(
@@ -55,6 +60,11 @@ class ResPartner(models.Model):
         # Autres fournisseurs : ceux qui ont des noms de cachet, et ceux
         # dont le secrétariat a reçu des chèques.
         holders = Partner.search([('secretariat_stamp_names', '!=', False)])
+        agents = {}
+        for agent in self.env['secretariat.stamp.agent'].sudo().with_context(
+                active_test=False).search([]):
+            for agent_name in agent._names():
+                agents.setdefault(name_key(agent_name), agent)
         groups = self.env['secretariat.cheque.delivery'].sudo().with_context(
             active_test=False)._read_group([('partner_id', '!=', False)], ['partner_id'])
         suppliers = Partner.browse([p.id for (p,) in groups]).commercial_partner_id
@@ -72,14 +82,24 @@ class ResPartner(models.Model):
                 if key in seen:
                     continue
                 seen[key] = line
+                if key in agents:
+                    raise ValidationError(_(
+                        "« %(name)s » est le cachet du mandataire « %(agent)s » : "
+                        "ajoutez plutôt %(supplier)s à ses fournisseurs habilités "
+                        "(Chèques › Mandataires).",
+                        name=line, agent=agents[key].name, supplier=own.display_name))
                 for other in holders:
                     if other.commercial_partner_id == own:
                         continue
                     if key in {name_key(n) for n in other._secretariat_stamp_names()}:
                         raise ValidationError(_(
                             "Le nom de cachet « %(name)s » est déjà celui de %(other)s : un "
-                            "cachet n'habilite qu'un seul fournisseur. Retirez-le d'abord de "
-                            "la fiche de %(other)s, si c'est bien le cachet de %(supplier)s.",
+                            "cachet de fournisseur n'habilite que ce fournisseur. Si c'est le "
+                            "cachet d'un mandataire qui retire les chèques de plusieurs "
+                            "fournisseurs (un courtier, par exemple), retirez-le de la fiche "
+                            "de %(other)s et déclarez-le dans Chèques › Mandataires. Sinon, "
+                            "retirez-le d'abord de la fiche de %(other)s si c'est bien le "
+                            "cachet de %(supplier)s.",
                             name=line, other=other.commercial_partner_id.display_name,
                             supplier=own.display_name))
                 for other in suppliers:

@@ -359,4 +359,21 @@ void main() {
     });
     expect(pending.summary.$2, contains('coursier confirmé'));
   });
+
+  test('nom du cachet proposé pour le coursier', () {
+    StampRead read(String state, String name) => StampRead.fromJson({
+      'state': state,
+      'name': name,
+      'name_result': 'match',
+      'seen': true,
+    });
+    expect(
+      read('applied', ' COOP YAKASSE ').courierNameProposal,
+      'COOP YAKASSE',
+    );
+    expect(read('copied', 'COOP YAKASSE').courierNameProposal, isEmpty);
+    expect(read('drawer', 'IVORY COCOA PRODUCTS').courierNameProposal, isEmpty);
+    expect(read('applied', 'AB').courierNameProposal, isEmpty);
+    expect(read('applied', '').courierNameProposal, isEmpty);
+  });
 }

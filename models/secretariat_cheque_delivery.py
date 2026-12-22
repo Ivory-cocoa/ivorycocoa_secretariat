@@ -43,7 +43,7 @@ PROTECTED_FIELDS = {
     'delivery_recorded_on', 'recipient_name', 'recipient_id_number',
     'recipient_id_kind', 'recipient_id_expiry', 'recipient_id_source',
     'recipient_phone', 'discharge_attachment_ids', 'reset_count',
-    'discharge_stamp', 'discharge_stamp_name', 'stamp_name_waived',
+    'discharge_stamp', 'discharge_stamp_name', 'stamp_name_waived', 'stamp_agent_id',
     'courier_id', 'courier_vigilance',
     'anomaly_notified', 'discharge_check_id', 'discharge_ai_state',
     'discharge_ai_reason', 'discharge_ai_retries', 'discharge_reviewed_by_id',
@@ -219,6 +219,11 @@ class SecretariatChequeDelivery(models.Model):
         index=True, ondelete='set null',
         help="La personne qui a retiré le chèque, dans le registre des "
              "coursiers du fournisseur.")
+    stamp_agent_id = fields.Many2one(
+        'secretariat.stamp.agent', string="Cachet du mandataire", readonly=True,
+        copy=False, index=True,
+        help="La décharge porte le cachet de ce mandataire (courtier…), "
+             "habilité à retirer les chèques de ce fournisseur.")
     stamp_name_waived = fields.Boolean(
         string="Cachet à un autre nom accepté", readonly=True, copy=False, index=True,
         help="Le cachet porte un autre nom que le bénéficiaire ; le réglage de la "
@@ -618,7 +623,7 @@ class SecretariatChequeDelivery(models.Model):
         status = self.env['secretariat.courier']._status(
             supplier, name, courier.get('phone') or '',
             courier.get('id_number') or '', True,
-            expected_names=self._stamp_expected_names(),
+            expected_names=self._stamp_expected_names(agents=False),
             courier_id=int(courier_id) if courier_id else None)
         if status['blocked']:
             return False
@@ -648,15 +653,20 @@ class SecretariatChequeDelivery(models.Model):
                 "de la pièce d'identité de la personne qui reçoit le chèque "
                 "(CNI, passeport…) : sa photocopie figure sur la décharge."))
 
-    def _stamp_expected_names(self):
-        """Noms qu'un cachet du fournisseur peut porter : le bénéficiaire du
-        chèque, le nom du contact et celui de sa société."""
+    def _stamp_expected_names(self, agents=True):
+        """Noms qu'un cachet valable peut porter : le bénéficiaire du
+        chèque, le nom du contact et celui de sa société, les noms de cachet
+        de leur fiche et, si ``agents``, les cachets des mandataires
+        habilités pour ce fournisseur (mandat en cours)."""
         self.ensure_one()
         partner = self.sudo().partner_id
         names = [self.beneficiary, partner.name, partner.commercial_company_name,
                  partner.parent_id.name,
                  *partner._secretariat_stamp_names(),
                  *partner.commercial_partner_id._secretariat_stamp_names()]
+        if agents and partner:
+            for agent in self.env['secretariat.stamp.agent']._for_supplier(partner):
+                names.extend(agent._names())
         return [n for n in dict.fromkeys(filter(None, names))]
 
     @api.depends('discharge_stamp_name', 'partner_id', 'beneficiary')
@@ -679,6 +689,21 @@ class SecretariatChequeDelivery(models.Model):
             if not (delivery.discharge_stamp_name and delivery.partner_id):
                 raise UserError(_("Aucun nom de cachet à retenir sur %s.", delivery.name))
             supplier = delivery.sudo().partner_id.commercial_partner_id
+            agent = self.env['secretariat.stamp.agent']._by_name(delivery.discharge_stamp_name)
+            if agent:
+                # Cachet d'un mandataire déjà déclaré : ce fournisseur rejoint
+                # ses fournisseurs habilités (le nom n'habilite pas un seul
+                # fournisseur).
+                agent._add_supplier(supplier)
+                delivery.message_post(
+                    body=_("Cachet « %(stamp)s » reconnu comme celui du mandataire "
+                           "%(agent)s, habilité pour %(supplier)s, par %(user)s.",
+                           stamp=delivery.discharge_stamp_name, agent=agent.name,
+                           supplier=supplier.name, user=self.env.user.name),
+                    subtype_xmlid='mail.mt_note')
+                self.invalidate_model(['stamp_name_unknown'])
+                self._close_stamp_learning_activities(supplier)
+                continue
             supplier._secretariat_add_stamp_name(delivery.discharge_stamp_name)
             self.invalidate_model(['stamp_name_unknown'])
             self._close_stamp_learning_activities(supplier)
@@ -782,7 +807,9 @@ class SecretariatChequeDelivery(models.Model):
             expected = [n for d in group for n in d._stamp_expected_names()]
             couriers[supplier] = Courier._record_visit(
                 supplier, recipient_name, recipient_phone, recipient_id_number, id_kind,
-                supplier_stamp, delivered_date, expected_names=expected,
+                supplier_stamp, delivered_date,
+                # Le fournisseur lui-même : pas ses mandataires.
+                expected_names=[n for d in group for n in d._stamp_expected_names(agents=False)],
                 courier_id=courier_id,
                 # Un cachet à un autre nom ne confirme pas le coursier.
                 stamp_confirms=bool(supplier_stamp) and not (
@@ -811,6 +838,9 @@ class SecretariatChequeDelivery(models.Model):
                 })
             courier, vigilance = couriers.get(
                 delivery.sudo().partner_id.commercial_partner_id, (Courier, False))
+            agent = self.env['secretariat.stamp.agent']._match(
+                delivery.sudo().partner_id, stamp_name, delivered_date) \
+                if stamp_name else self.env['secretariat.stamp.agent']
             delivery.write({
                 'courier_id': courier.id or False,
                 'courier_vigilance': vigilance,
@@ -823,6 +853,7 @@ class SecretariatChequeDelivery(models.Model):
                 'discharge_stamp': supplier_stamp,
                 'discharge_stamp_name': stamp_name,
                 'stamp_name_waived': bool(supplier_stamp and stamp_name and stamp_name_waived),
+                'stamp_agent_id': agent.id or False,
                 'recipient_id_number': (recipient_id_number or "").strip() or False,
                 **identity_values,
                 'recipient_phone': (recipient_phone or "").strip() or False,
@@ -833,7 +864,9 @@ class SecretariatChequeDelivery(models.Model):
             if note:
                 delivery.note = "\n".join(filter(None, [delivery.note, note]))
             proofs = []
-            if supplier_stamp:
+            if supplier_stamp and agent:
+                proofs.append(_("cachet du mandataire « %s »", agent.name))
+            elif supplier_stamp:
                 proofs.append(_("cachet du fournisseur « %s »", stamp_name) if stamp_name
                               else _("cachet du fournisseur"))
             if recipient_id_number:
@@ -976,6 +1009,7 @@ class SecretariatChequeDelivery(models.Model):
             'courier_state': delivery.sudo().courier_id.state or '',
             'courier_vigilance': delivery.courier_vigilance,
             'stamp_name_waived': delivery.stamp_name_waived,
+            'stamp_agent_name': delivery.sudo().stamp_agent_id.name or '',
             # Pièce d'identité exigée même avec le cachet du fournisseur ?
             'id_policy': delivery.destination_id.sudo().discharge_id_policy or 'no_stamp',
             # Règle effective pour CE fournisseur : « any » = un cachet à un
@@ -1066,6 +1100,7 @@ class SecretariatChequeDelivery(models.Model):
             'courier_id': False,
             'courier_vigilance': False,
             'stamp_name_waived': False,
+            'stamp_agent_id': False,
             'recipient_id_number': False,
             'recipient_id_kind': False,
             'recipient_id_expiry': False,

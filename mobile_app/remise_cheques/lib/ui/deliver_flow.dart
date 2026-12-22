@@ -63,6 +63,10 @@ class _DeliverFlowState extends State<DeliverFlow> {
   /// Identité lue sur la décharge (null : rien de lu, saisie à la main).
   IdentityRead? _proposed;
 
+  /// Nom repris du cachet dans « Nom et prénoms » (décharge sans nom du
+  /// coursier) : retiré si la lecture change, tant qu'il n'a pas été modifié.
+  String? _stampNamePrefill;
+
   /// « J'ai comparé avec la pièce présentée ».
   bool _compared = false;
 
@@ -180,6 +184,22 @@ class _DeliverFlowState extends State<DeliverFlow> {
   /// touché.
   void _applyStamp(StampRead? read) {
     if (!_stampTouched) _stamp = read?.proves ?? false;
+    // Pas de nom du coursier sur la décharge (ni sur une pièce, ni écrit à
+    // la main) : le nom du cachet préremplit « Nom et prénoms ». À
+    // appliquer APRÈS _applyIdentity.
+    final previous = _stampNamePrefill;
+    final typed = _name.text.trim();
+    final proposal = read?.courierNameProposal ?? '';
+    _stampNamePrefill = null;
+    final fromIdentity = (_proposed?.name ?? '').isNotEmpty;
+    if (proposal.isEmpty || fromIdentity || _courierId != null) {
+      if (previous != null && typed == previous && !fromIdentity) _name.clear();
+      return;
+    }
+    if (typed.isEmpty || typed == previous) {
+      _name.text = proposal;
+      _stampNamePrefill = proposal;
+    }
   }
 
   // ------------------------------------------------------------------
@@ -244,6 +264,10 @@ class _DeliverFlowState extends State<DeliverFlow> {
       if (_idNumber.text.trim() == previous.numberDisplay) _idNumber.clear();
       if (_name.text.trim() == previous.name) _name.clear();
     }
+    if (_stampNamePrefill != null && _name.text.trim() == _stampNamePrefill) {
+      _name.clear();
+    }
+    _stampNamePrefill = null;
     _proposed = null;
     _compared = false;
     if (!_stampTouched) _stamp = false;
@@ -726,7 +750,22 @@ class _DeliverFlowState extends State<DeliverFlow> {
             ? 'Indiquez à qui le chèque est remis.'
             : null,
       ),
-      if (read != null && read.name.isNotEmpty && nameTyped.isNotEmpty)
+      if (_stampNamePrefill != null && nameTyped == _stampNamePrefill)
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _originChip('repris du cachet', Tone.warning),
+            Text(
+              'Si la personne n’est pas le fournisseur lui-même, '
+              'remplacez-le par son nom à elle.',
+              style: TextStyle(
+                fontSize: 12,
+                color: context.colors.onSurfaceVariant,
+              ),
+            ),
+          ],
+        )
+      else if (read != null && read.name.isNotEmpty && nameTyped.isNotEmpty)
         Align(
           alignment: Alignment.centerLeft,
           child: nameTyped == read.name

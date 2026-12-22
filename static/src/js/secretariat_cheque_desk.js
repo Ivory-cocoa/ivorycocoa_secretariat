@@ -101,7 +101,7 @@ function freshFlow(today) {
         chosenIds: [],
         canAct: true,
         rules: { ai_active: false, discharge_required: true, total_display: "", count: 0, min_date: false,
-            id_required_with_stamp: false },
+            id_required_with_stamp: false, stamp_any_name: false },
         recipient: emptyRecipient(today),
         // Coursiers habituels du fournisseur (et ceux qui sont écartés), et
         // ce que le registre dit de la personne saisie (avant l'étape 5).
@@ -667,7 +667,10 @@ export class SecretariatChequeDesk extends Component {
         const info = STAMP[read.state] || STAMP.none;
         let tone = info.tone;
         let text = info.text;
-        if (read.seen && read.name_result === "mismatch") {
+        if (read.name_waived && read.name_result === "mismatch") {
+            tone = "warn";
+            text = "Au nom d'un autre que le bénéficiaire : accepté pour cette destination";
+        } else if (read.seen && read.name_result === "mismatch") {
             tone = "bad";
             text = "Au nom d'un autre que le bénéficiaire";
         } else if (read.state === "applied" && read.name_result === "unread") {

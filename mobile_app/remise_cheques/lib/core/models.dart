@@ -124,6 +124,9 @@ class Delivery {
       trackingRequired = _b(j['tracking_required']),
       aiMode = _s(j['ai_mode']),
       idPolicy = _s(j['id_policy']).isEmpty ? 'no_stamp' : _s(j['id_policy']),
+      stampNamePolicy = _s(j['stamp_name_policy']).isEmpty
+          ? 'beneficiary'
+          : _s(j['stamp_name_policy']),
       dischargeStamp = _b(j['discharge_stamp']),
       state = _s(j['state']),
       stateLabel = _s(j['state_label']),
@@ -177,6 +180,11 @@ class Delivery {
   /// « no_stamp » : pièce d'identité exigée seulement sans cachet du
   /// fournisseur ; « always » : exigée même avec le cachet.
   final String idPolicy;
+
+  /// « beneficiary » : le cachet doit porter le nom du bénéficiaire ;
+  /// « any » : tout cachet apposé suffit, quel que soit son nom.
+  final String stampNamePolicy;
+  bool get stampAnyName => stampNamePolicy == 'any';
 
   /// La décharge de ce chèque remis porte le cachet du fournisseur.
   final bool dischargeStamp;
@@ -454,6 +462,7 @@ class StampRead {
       details = _s(j['details']),
       nameResult = Criterion.parse(j['name_result']),
       proves = _b(j['proves']),
+      nameWaived = _b(j['name_waived']),
       seen = _b(j['seen']);
 
   /// applied | unclear | copied | drawer (celui d'ICP) | none.
@@ -468,8 +477,15 @@ class StampRead {
   final bool proves;
   final bool seen;
 
+  /// Nom différent du bénéficiaire, accepté par le réglage de la
+  /// destination (« quel que soit le nom du cachet »).
+  final bool nameWaived;
+
   /// (critère, texte) pour la carte du contrôle.
   (Criterion, String) get summary {
+    if (nameWaived && nameResult == Criterion.mismatch) {
+      return (Criterion.near, '« $name » : autre nom, accepté ici');
+    }
     if (seen && nameResult == Criterion.mismatch) {
       return (Criterion.mismatch, 'au nom d’un autre : « $name »');
     }

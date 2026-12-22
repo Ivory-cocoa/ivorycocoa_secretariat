@@ -193,6 +193,67 @@ class TestSupplierStamp(ChequeDeliveryCommon):
         decided = self._desk().desk_check_decision(check['id'], delivery.ids, '', True)
         self.assertEqual(decided['decision'], 'confirm')
 
+    def test_cachet_a_un_autre_nom_accepte_par_la_destination(self):
+        """Réglage « Quel que soit le nom du cachet » : un cachet apposé à un
+        autre nom tient lieu de pièce, sans justification ; le cachet d'ICP
+        et la photocopie ne comptent toujours pas."""
+        self.dest_sp.sudo().stamp_name_policy = 'any'
+        delivery = self._delivery()
+        self.assertTrue(delivery._stamp_any_name())
+        self.assertTrue(self._desk().desk_rules(delivery.ids)['stamp_any_name'])
+        check = self._scan(delivery, supplier_stamp=stamp('TRANSPORTS YAO'))
+        read = check['stamp_read']
+        self.assertEqual((read['name_result'], read['proves'], read['name_waived']),
+                         ('mismatch', True, True))
+        decided = self._desk().desk_check_decision(check['id'], delivery.ids, '', True)
+        self.assertEqual(decided['decision'], 'confirm', decided['message'])
+        done = self._desk().desk_confirm(self._values(
+            delivery, check_id=check['id'], supplier_stamp=True))
+        self.assertEqual(done['state'], 'ok', "ni pièce ni justification")
+        self.assertFalse(delivery.recipient_id_number)
+        self.assertEqual(delivery.discharge_stamp_name, 'TRANSPORTS YAO')
+        self.assertTrue(delivery.stamp_name_unknown, "« Reconnaître ce cachet » reste proposé")
+        self.assertIn("accepté par le réglage de la destination", delivery.message_ids[0].body)
+        self.assertEqual(delivery.courier_id.state, 'to_confirm',
+                         "un cachet à un autre nom ne confirme pas le coursier d'office")
+        for value, words in ((stamp('IVORY COCOA PRODUCTS'), "celui d'ICP"),
+                             (stamp(ink='reproduced_by_copy'), "fait partie de la photocopie"),
+                             (stamp(present=False), "aucun cachet")):
+            other = self._delivery()
+            check = self._scan(other, supplier_stamp=value)
+            self.assertFalse(check['stamp_read']['proves'], value)
+            decided = self._desk().desk_check_decision(check['id'], other.ids, '', True)
+            self.assertEqual(decided['decision'], 'reason', value)
+            self.assertIn(words, decided['message'])
+
+    def test_cachet_au_bon_nom_avec_le_reglage(self):
+        self.dest_sp.sudo().stamp_name_policy = 'any'
+        delivery = self._delivery()
+        check = self._scan(delivery)
+        self.assertEqual((check['stamp_read']['proves'], check['stamp_read']['name_waived']),
+                         (True, False))
+        self.assertEqual(self._desk().desk_confirm(self._values(
+            delivery, check_id=check['id'], supplier_stamp=True))['state'], 'ok')
+        self.assertEqual(delivery.courier_id.state, 'confirmed', "confirmé d'office par le cachet")
+        self.assertNotIn("autre nom", delivery.message_ids[0].body)
+
+    def test_reglage_seulement_si_toutes_les_destinations(self):
+        Delivery = self.env['secretariat.cheque.delivery'].sudo()
+        self.dest_sp.sudo().stamp_name_policy = 'any'
+        both = Delivery.new({'destination_id': self.dest_sp.id}) | \
+            Delivery.new({'destination_id': self.dest_abj.id})
+        self.assertFalse(both._stamp_any_name(), "l'autre destination reste stricte")
+        self.dest_abj.sudo().stamp_name_policy = 'any'
+        self.assertTrue(both._stamp_any_name())
+        self.assertFalse(Delivery.new({})._stamp_any_name(), "sans destination : strict")
+
+    def test_reglage_par_defaut_strict(self):
+        self.assertEqual(self.dest_sp.stamp_name_policy, 'beneficiary')
+        delivery = self._delivery()
+        self.assertEqual(delivery._to_api()['stamp_name_policy'], 'beneficiary')
+        check = self._scan(delivery, supplier_stamp=stamp('TRANSPORTS YAO'))
+        self.assertFalse(check['stamp_read']['name_waived'])
+
     def test_destination_qui_exige_toujours_la_piece(self):
         self.dest_sp.sudo().discharge_id_policy = 'always'
         delivery = self._delivery()

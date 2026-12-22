@@ -398,6 +398,10 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
                 "Cachet lu sur la décharge : %(name)s (%(state)s).",
                 name=("« %s »" % stamp['name']) if stamp['name'] else _("nom illisible"),
                 state=stamp['state_label'].lower())
+            if stamp.get('name_waived') and stamp['name_result'] == 'mismatch':
+                self.stamp_message += " " + _(
+                    "Il porte un autre nom que le bénéficiaire : accepté pour cette "
+                    "destination.")
         elif stamp['state'] == 'drawer':
             self.stamp_message = _("Seul le cachet d'ICP (sur le chèque) a été vu : "
                                    "pas de cachet du fournisseur.")

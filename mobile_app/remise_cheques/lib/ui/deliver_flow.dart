@@ -621,6 +621,9 @@ class _DeliverFlowState extends State<DeliverFlow> {
               : _idRequired
               ? 'Pour cette destination, la pièce d’identité est exigée même '
                     'avec le cachet.'
+              : _d.stampAnyName
+              ? 'Le cachet tient lieu de pièce d’identité, même s’il porte un '
+                    'autre nom : vérifiez qu’il a été apposé sur la décharge.'
               : 'Le cachet tient lieu de pièce d’identité : vérifiez qu’il est '
                     'au nom de ${_d.beneficiary}.',
           style: TextStyle(color: context.colors.onSurfaceVariant),

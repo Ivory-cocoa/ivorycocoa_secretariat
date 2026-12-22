@@ -579,6 +579,12 @@ class SecretariatChequeDelivery(models.Model):
             return True
         return 'always' in self.sudo().mapped('destination_id.discharge_id_policy')
 
+    def _stamp_any_name(self):
+        """Tout cachet apposé tient lieu de pièce, quel que soit son nom :
+        seulement si TOUTES les destinations de ces chèques le permettent."""
+        policies = self.sudo().mapped('destination_id.stamp_name_policy')
+        return bool(policies) and all(policy == 'any' for policy in policies)
+
     def _check_recipient_id_number(self, recipient_id_number, stamp=False):
         """Sans cachet du fournisseur (ou si la destination l'exige
         toujours), le numéro de la pièce d'identité de la personne qui
@@ -727,12 +733,17 @@ class SecretariatChequeDelivery(models.Model):
         couriers = {}
         Courier = self.env['secretariat.courier']
         id_kind = self._clean_identity(identity, recipient_id_number)['recipient_id_kind']
+        from .discharge_reader import holder_name_result
         for supplier, group in self._by_supplier().items():
+            expected = [n for d in group for n in d._stamp_expected_names()]
             couriers[supplier] = Courier._record_visit(
                 supplier, recipient_name, recipient_phone, recipient_id_number, id_kind,
-                supplier_stamp, delivered_date,
-                expected_names=[n for d in group for n in d._stamp_expected_names()],
-                courier_id=courier_id)
+                supplier_stamp, delivered_date, expected_names=expected,
+                courier_id=courier_id,
+                # Un cachet à un autre nom ne confirme pas le coursier.
+                stamp_confirms=bool(supplier_stamp) and not (
+                    supplier_stamp and (stamp_name or '').strip()
+                    and holder_name_result(expected, stamp_name) == 'mismatch'))
 
         identity_values = self._clean_identity(identity, recipient_id_number)
         if not (recipient_id_number or '').strip():
@@ -794,6 +805,11 @@ class SecretariatChequeDelivery(models.Model):
             if vigilance:
                 body += " " + _("Coursier pas encore confirmé, venu sans le cachet du "
                                 "fournisseur : le Responsable du secrétariat est averti.")
+            if stamp_name and delivery.stamp_name_unknown:
+                body += " " + (_("Cachet à un autre nom que le bénéficiaire, accepté par "
+                                 "le réglage de la destination.")
+                               if delivery._stamp_any_name() else
+                               _("Cachet à un autre nom que le bénéficiaire."))
             delivery.message_post(
                 body=body, attachment_ids=attachments.ids,
                 subtype_xmlid='mail.mt_note')
@@ -861,6 +877,8 @@ class SecretariatChequeDelivery(models.Model):
             'courier_vigilance': delivery.courier_vigilance,
             # Pièce d'identité exigée même avec le cachet du fournisseur ?
             'id_policy': delivery.destination_id.sudo().discharge_id_policy or 'no_stamp',
+            # « any » : un cachet à un autre nom que le bénéficiaire suffit.
+            'stamp_name_policy': delivery.destination_id.sudo().stamp_name_policy or 'beneficiary',
             'recipient_id_number': delivery.recipient_id_number or '',
             'recipient_id_kind': delivery.recipient_id_kind or '',
             'recipient_id_expiry': _api_d(delivery.recipient_id_expiry),

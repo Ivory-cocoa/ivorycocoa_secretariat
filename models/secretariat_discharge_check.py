@@ -449,9 +449,19 @@ class SecretariatDischargeCheck(models.Model):
                        'legibility': (self.stamp_legibility or '') if seen else '',
                        'name_result': name_result,
                        'proves': state == 'applied' and name_result in ('match', 'near')}
+            # Destination qui accepte un cachet à un autre nom : un cachet
+            # apposé suffit (le cachet d'ICP et la photocopie, jamais).
+            one['name_waived'] = bool(
+                one['state'] == 'applied' and not one['proves']
+                and delivery._stamp_any_name())
+            if one['name_waived']:
+                one['proves'] = True
             readings.append((delivery, one))
         delivery, worst = max(readings, key=lambda item: (
             not item[1]['proves'], order.index(item[1]['name_result'])))
+        # ``name_waived`` (nom différent accepté par le réglage) est celui
+        # du chèque le moins bien couvert : un chèque d'une destination
+        # stricte n'est jamais couvert par le réglage d'une autre.
         reading = dict(worst)
         reading.update({
             'proves': all(one['proves'] for _d, one in readings),
@@ -502,7 +512,7 @@ class SecretariatDischargeCheck(models.Model):
         if read['state'] == 'copied':
             return _("Le cachet vu fait partie de la photocopie : il n'a pas été "
                      "apposé sur la décharge lors de la remise.")
-        if read['name_result'] == 'mismatch':
+        if read['name_result'] == 'mismatch' and not read.get('name_waived'):
             return _("Le cachet porte « %(read)s », pas le nom du bénéficiaire "
                      "(%(expected)s).", read=read['name'], expected=read['expected'])
         return ''

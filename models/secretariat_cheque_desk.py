@@ -226,6 +226,8 @@ class SecretariatChequeDesk(models.AbstractModel):
             # Avec le cachet du fournisseur, la pièce d'identité n'est
             # exigée que si une destination la veut à chaque remise.
             'id_required_with_stamp': deliveries._id_required(True),
+            # Tout cachet apposé suffit, quel que soit son nom.
+            'stamp_any_name': deliveries._stamp_any_name(),
         }
 
     @api.model

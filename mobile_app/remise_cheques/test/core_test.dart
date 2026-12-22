@@ -327,4 +327,26 @@ void main() {
     expect(again.courierId, 7);
     expect(RecipientInfo.fromJson({'name': 'X'}).courierId, isNull);
   });
+
+  test('cachet à un autre nom accepté par la destination', () {
+    final strict = StampRead.fromJson({
+      'state': 'applied',
+      'name': 'TRANSPORTS YAO',
+      'name_result': 'mismatch',
+      'proves': false,
+      'seen': true,
+    });
+    expect(strict.summary.$1, Criterion.mismatch);
+    final waived = StampRead.fromJson({
+      'state': 'applied',
+      'name': 'TRANSPORTS YAO',
+      'name_result': 'mismatch',
+      'proves': true,
+      'name_waived': true,
+      'seen': true,
+    });
+    expect(waived.proves, isTrue);
+    expect(waived.summary.$1, Criterion.near);
+    expect(waived.summary.$2, contains('accepté'));
+  });
 }

@@ -167,6 +167,26 @@ class SecretariatChequeDestination(models.Model):
              "Toute remise confirmée sans décharge conforme est signalée au "
              "Responsable.",
     )
+    stamp_name_policy = fields.Selection(
+        [
+            ('beneficiary', "Au nom du bénéficiaire du chèque"),
+            ('any', "Quel que soit le nom du cachet"),
+        ],
+        string="Nom porté par le cachet",
+        default='beneficiary',
+        required=True,
+        tracking=True,
+        help="Au nom du bénéficiaire : le cachet ne tient lieu de pièce "
+             "d'identité que s'il porte le nom du bénéficiaire du chèque (ou "
+             "un des « noms portés par le cachet » de la fiche du "
+             "fournisseur). Un cachet à un autre nom demande la pièce "
+             "d'identité du coursier, ou une justification.\n"
+             "Quel que soit le nom : tout cachet apposé sur la décharge lors "
+             "de la remise tient lieu de pièce d'identité, même si son nom "
+             "diffère de celui du chèque (chèque au nom du gérant, cachet de "
+             "la coopérative…). Le nom lu reste noté sur la remise. Le cachet "
+             "d'ICP et un cachet seulement photocopié ne comptent jamais.",
+    )
     discharge_id_policy = fields.Selection(
         [
             ('no_stamp', "Seulement sans cachet du fournisseur"),

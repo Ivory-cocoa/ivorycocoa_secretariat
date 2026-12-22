@@ -283,7 +283,10 @@ class TestIdentityFromScan(ChequeDeliveryCommon):
     def test_assistant_propose_l_identite(self):
         delivery = self._delivery()
         wizard = self._wizard(delivery)
-        self.assertEqual(wizard.recipient_name, delivery.beneficiary)
+        # Le nom du fournisseur n'est pas proposé : un coursier retire le
+        # plus souvent le chèque (17.0.4.12.0).
+        self.assertFalse(wizard.recipient_name)
+        self.assertEqual(wizard.default_recipient_name, delivery.beneficiary)
         self.assertFalse(wizard.recipient_id_number)
         with patch(READ, return_value=(self._read_as(delivery), META)) as read:
             action = wizard.action_confirm()

@@ -26,6 +26,14 @@ IA indisponible     remise confirmée, contrôle   idem
 
 Toute remise confirmée sans verdict « conforme » est signalée « à
 vérifier » au Responsable du secrétariat (activité).
+
+Preuve de la personne (``_proof``) : la décharge porte le CACHET du
+fournisseur ou, à défaut, la photocopie de la PIÈCE D'IDENTITÉ de la
+personne venue retirer le chèque (son coursier le plus souvent). La
+secrétaire dit si le cachet y est (case préremplie par la lecture) ; un
+cachet annoncé que l'IA ne voit pas, photocopié, ou au nom d'un autre, et
+une pièce absente ou différente quand elle est exigée, demandent une
+justification — jamais un blocage.
 """
 
 import base64
@@ -116,6 +124,19 @@ class SecretariatDischargeCheck(models.Model):
         ('copied', "Photocopiée"),
         ('none', "Absente"),
     ], string="Signature du bénéficiaire")
+    stamp_state = fields.Selection([
+        ('applied', "Apposé sur la décharge"),
+        ('unclear', "Douteux"),
+        ('copied', "Photocopié"),
+        ('drawer', "Celui d'ICP seulement"),
+        ('none', "Absent"),
+    ], string="Cachet du fournisseur",
+        help="Cachet du fournisseur lu sur la décharge. Seul un cachet "
+             "apposé à l'encre sur la feuille compte ; celui d'ICP, "
+             "reproduit avec le chèque, jamais.")
+    stamp_name_read = fields.Char(string="Nom sur le cachet")
+    stamp_details_read = fields.Char(string="Autres mentions du cachet")
+    stamp_legibility = fields.Char(string="Lisibilité du cachet")
     receipt_mention_read = fields.Char(string="Mention de réception")
     recipient_name_read = fields.Char(string="Nom écrit")
     id_document_seen = fields.Boolean(
@@ -292,7 +313,13 @@ class SecretariatDischargeCheck(models.Model):
             result, main._discharge_expected())
         id_number, id_name, id_seen = discharge_reader.id_document_reading(result)
         id_doc = result.get('id_document') or {}
+        stamp = discharge_reader.stamp_check(
+            result, main._stamp_expected_names(), main._drawer_names())
         self.write({
+            'stamp_state': stamp['state'],
+            'stamp_name_read': stamp['name'][:128] or False,
+            'stamp_details_read': stamp['details'][:250] or False,
+            'stamp_legibility': stamp['legibility'][:16] or False,
             'verdict': main_outcome['verdict'],
             'reasons': "\n".join(main_outcome['reasons']),
             'error_message': False,
@@ -388,15 +415,66 @@ class SecretariatDischargeCheck(models.Model):
             'source': source,
         }
 
-    def _identity(self, id_number):
+    def _result(self):
+        self.ensure_one()
+        try:
+            result = json.loads(self.result_json or '{}')
+        except ValueError:
+            result = {}
+        return result if isinstance(result, dict) else {}
+
+    def _stamp_read(self, deliveries=None):
+        """Cachet du fournisseur lu sur la décharge, confronté au
+        bénéficiaire de chacun des ``deliveries`` (par défaut, le chèque
+        photographié) : dict de ``discharge_reader.stamp_check`` (le moins
+        bon des chèques ; ``proves`` seulement s'il vaut pour tous) plus
+        ``seen``, ``state_label`` et ``expected`` (le nom attendu)."""
+        self.ensure_one()
+        deliveries = deliveries or self.delivery_id
+        result = self._result()
+        order = ('match', 'near', 'unread', 'mismatch')
+        readings = []
+        for delivery in deliveries:
+            names = delivery._stamp_expected_names()
+            if 'supplier_stamp' in result:
+                one = discharge_reader.stamp_check(result, names, delivery._drawer_names())
+            else:
+                # Lecture enregistrée sans le JSON du cachet : les champs.
+                state = self.stamp_state or 'none'
+                seen = state in ('applied', 'unclear', 'copied')
+                name = (self.stamp_name_read or '') if seen else ''
+                name_result = discharge_reader.holder_name_result(names, name) if seen else 'unread'
+                one = {'state': state, 'name': name,
+                       'details': (self.stamp_details_read or '') if seen else '',
+                       'legibility': (self.stamp_legibility or '') if seen else '',
+                       'name_result': name_result,
+                       'proves': state == 'applied' and name_result in ('match', 'near')}
+            readings.append((delivery, one))
+        delivery, worst = max(readings, key=lambda item: (
+            not item[1]['proves'], order.index(item[1]['name_result'])))
+        reading = dict(worst)
+        reading.update({
+            'proves': all(one['proves'] for _d, one in readings),
+            'seen': reading['state'] in ('applied', 'unclear', 'copied'),
+            'state_label': dict(self._fields['stamp_state'].selection).get(reading['state'], ''),
+            'expected': delivery.beneficiary or delivery.partner_id.name or '',
+        })
+        return reading
+
+    def _identity(self, id_number, required=True):
         """Pièce saisie / pièce écrite sur la décharge : dict ``result``
         ('match' | 'near' | 'mismatch' | 'unread'), ``read``, ``message``
-        (vide si rien à signaler)."""
+        (vide si rien à signaler). ``required`` : la pièce doit figurer sur
+        la décharge (pas de cachet du fournisseur, ou destination qui
+        l'exige toujours) ; sinon seule une pièce saisie ET différente de
+        celle lue est signalée."""
         self.ensure_one()
         read = self.recipient_id_read or ''
         result = discharge_reader.compare_id_number(id_number, read)
         message = ''
-        if result == 'unread' and not self.id_document_seen:
+        if result == 'unread' and not required:
+            message = ''
+        elif result == 'unread' and not self.id_document_seen:
             message = _("La photocopie de la pièce d'identité n'apparaît pas sur la "
                         "décharge.")
         elif result == 'unread':
@@ -408,23 +486,57 @@ class SecretariatDischargeCheck(models.Model):
                         read=read, typed=(id_number or '').strip())
         return {'result': result, 'read': read, 'message': message}
 
-    def _decision(self, deliveries, user=None, id_number=None):
+    def _stamp_message(self, deliveries, stamp):
+        """Le cachet annoncé par la secrétaire (``stamp`` vrai) confronté à
+        la lecture : message à justifier, ou ''. Un cachet douteux ou au nom
+        illisible n'est pas signalé : la secrétaire l'a vu et l'a coché."""
+        if not stamp:
+            return ''
+        read = self._stamp_read(deliveries)
+        if read['state'] == 'none':
+            return _("Vous indiquez que la décharge porte le cachet du fournisseur, "
+                     "mais aucun cachet n'y a été vu.")
+        if read['state'] == 'drawer':
+            return _("Le seul cachet vu sur la décharge est celui d'ICP (sur le "
+                     "chèque) : ce n'est pas le cachet du fournisseur.")
+        if read['state'] == 'copied':
+            return _("Le cachet vu fait partie de la photocopie : il n'a pas été "
+                     "apposé sur la décharge lors de la remise.")
+        if read['name_result'] == 'mismatch':
+            return _("Le cachet porte « %(read)s », pas le nom du bénéficiaire "
+                     "(%(expected)s).", read=read['name'], expected=read['expected'])
+        return ''
+
+    def _proof(self, deliveries, id_number=None, stamp=None):
+        """Messages à justifier sur la preuve de la personne : cachet du
+        fournisseur, sinon pièce d'identité. ``None`` = pas encore saisi
+        (rien n'est confronté)."""
+        messages = []
+        if stamp is not None:
+            messages.append(self._stamp_message(deliveries, stamp))
+        if id_number is not None:
+            required = deliveries._id_required(bool(stamp))
+            messages.append(self._identity(id_number, required=required)['message'])
+        return [m for m in messages if m]
+
+    def _decision(self, deliveries, user=None, id_number=None, stamp=None):
         """Ce que la règle permet pour confirmer ``deliveries`` avec ce
         contrôle : dict ``action`` ('confirm' | 'reason' | 'retake' |
         'blocked' | 'skip'), ``verdict``, ``message``.
 
-        ``id_number`` : pièce d'identité saisie. Elle figure toujours sur la
-        décharge : absente ou différente, la remise reste possible mais doit
-        être justifiée (la lecture d'une écriture à la main peut se tromper).
-        ``None`` = pas encore saisie, pas confrontée."""
+        ``stamp`` : la secrétaire dit que la décharge porte le cachet du
+        fournisseur ; ``id_number`` : pièce d'identité saisie. Un écart
+        (voir ``_proof``) laisse la remise possible mais exige une
+        justification (la lecture peut se tromper). ``None`` = pas encore
+        saisi, pas confronté."""
         decision = self._base_decision(deliveries, user=user)
-        if id_number is None or decision['verdict'] == 'unavailable' \
+        if (id_number is None and stamp is None) or decision['verdict'] == 'unavailable' \
                 or decision['action'] not in ('confirm', 'reason'):
             return decision
-        identity = self._identity(id_number)
-        if identity['message']:
+        messages = self._proof(deliveries, id_number=id_number, stamp=stamp)
+        if messages:
             decision = dict(decision, action='reason', message="\n".join(
-                filter(None, [decision['message'], identity['message']])))
+                filter(None, [decision['message']] + messages)))
         return decision
 
     def _base_decision(self, deliveries, user=None):
@@ -467,9 +579,12 @@ class SecretariatDischargeCheck(models.Model):
 
     def _confirm(self, deliveries, delivered_date, recipient_name,
                  recipient_id_number=False, recipient_phone=False,
-                 reason=False, note=False, recipient_id_kind=False):
+                 reason=False, note=False, recipient_id_kind=False,
+                 supplier_stamp=None):
         """Confirme la remise de ``deliveries`` avec la décharge de ce
-        contrôle, si la règle le permet."""
+        contrôle, si la règle le permet. ``supplier_stamp`` : la décharge
+        porte le cachet du fournisseur (dit par la secrétaire) ; ``None``
+        (application d'avant le cachet) vaut « non » : la pièce est exigée."""
         self.ensure_one()
         deliveries._check_user_can_act()
         if self.user_id != self.env.user and not self.env.user.has_group(MANAGER):
@@ -479,8 +594,10 @@ class SecretariatDischargeCheck(models.Model):
         if fields.Datetime.now() - self.create_date > CHECK_VALIDITY:
             raise UserError(_(
                 "La photo date de plus de 12 heures : reprenez-la pour confirmer."))
-        deliveries._check_recipient_id_number(recipient_id_number)
-        decision = self._decision(deliveries, id_number=recipient_id_number or '')
+        stamp = bool(supplier_stamp)
+        deliveries._check_recipient_id_number(recipient_id_number, stamp=stamp)
+        decision = self._decision(deliveries, id_number=recipient_id_number or '',
+                                  stamp=stamp)
         action = decision['action']
         if action == 'retake':
             raise UserError(_("Photo à reprendre : %s", decision['message']))
@@ -496,12 +613,16 @@ class SecretariatDischargeCheck(models.Model):
                 "une phrase pourquoi vous confirmez quand même.",
                 decision['message'] or dict(VERDICT_SELECTION)[decision['verdict']]))
         uploads = [(a.name, a.datas, a.mimetype) for a in self.attachment_ids.sudo()]
+        read = decision['verdict'] != 'unavailable' and action != 'skip'
         identity = self._identity_for_delivery(
             recipient_id_number or '', recipient_id_kind, delivered_date) \
-            if decision['verdict'] != 'unavailable' and action != 'skip' else None
+            if read and recipient_id_number else None
+        stamp_read = self._stamp_read(deliveries) if read and stamp else {}
         deliveries._confirm_delivery(
             delivered_date, recipient_name, recipient_id_number,
-            recipient_phone, uploads, note=note, identity=identity)
+            recipient_phone, uploads, note=note, identity=identity,
+            supplier_stamp=stamp,
+            stamp_name=stamp_read.get('name') if stamp_read.get('seen') else False)
         state = {'confirm': 'ok', 'reason': 'review', 'skip': 'none'}[action]
         if action == 'confirm' and decision['verdict'] == 'unavailable':
             state = 'pending'
@@ -512,11 +633,16 @@ class SecretariatDischargeCheck(models.Model):
     # ------------------------------------------------------------------
     # Pour l'application et l'assistant
     # ------------------------------------------------------------------
-    def _to_api(self, chosen=None, id_number=None):
+    def _to_api(self, chosen=None, id_number=None, stamp=None):
+        """``stamp`` / ``id_number`` : cachet annoncé et pièce saisie par la
+        secrétaire, confrontés à la lecture (``None`` : pas encore saisis)."""
         self.ensure_one()
         chosen = chosen or self.delivery_id
-        decision = self._decision(chosen, id_number=id_number) if chosen else {}
-        identity = self._identity(id_number) if id_number is not None else {}
+        decision = self._decision(chosen, id_number=id_number, stamp=stamp) if chosen else {}
+        identity = self._identity(
+            id_number, required=chosen._id_required(bool(stamp))) \
+            if id_number is not None else {}
+        stamp_read = self._stamp_read(chosen)
         return {
             'id': self.id,
             'verdict': self.verdict,
@@ -537,6 +663,13 @@ class SecretariatDischargeCheck(models.Model):
             'id_document_legibility': self.id_document_legibility or '',
             # Identité lue sur la décharge, pour préremplir la remise.
             'identity_read': self._identity_read(),
+            # Cachet du fournisseur lu : ``proves`` préremplit la case
+            # « la décharge porte le cachet du fournisseur ».
+            'stamp_read': stamp_read,
+            'stamp_state': stamp_read['state'],
+            # Pièce d'identité exigée : sans cachet, ou toujours selon la
+            # destination (``id_required_with_stamp``).
+            'id_required_with_stamp': chosen._id_required(True),
             'error': self.error_message or '',
             'duration_s': self.duration_s,
             'created_at': fields.Datetime.to_string(self.create_date) + 'Z',

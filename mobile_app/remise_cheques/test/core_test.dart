@@ -224,4 +224,50 @@ void main() {
     expect(d.sameBeneficiary.single.amount, 20.5);
     expect(deliveryAmount(d), '1 500 000 F CFA');
   });
+
+  test('cachet du fournisseur lu et brouillon de remise', () {
+    final check = DischargeCheck.fromJson({
+      'id': 9,
+      'decision': 'confirm',
+      'id_required_with_stamp': false,
+      'stamp_read': {
+        'state': 'applied',
+        'name': 'SCA KAVOKIVA',
+        'name_result': 'near',
+        'proves': true,
+        'seen': true,
+      },
+    });
+    expect(check.stampRead!.proves, isTrue);
+    expect(check.stampRead!.summary.$1, Criterion.match);
+    expect(check.idRequiredWithStamp, isFalse);
+    // Serveur d'avant le cachet : rien de lu.
+    expect(DischargeCheck.fromJson({'id': 1}).stampRead, isNull);
+    final other = StampRead.fromJson({
+      'state': 'applied',
+      'name': 'TRANSPORTS YAO',
+      'name_result': 'mismatch',
+      'seen': true,
+    });
+    expect(other.summary.$1, Criterion.mismatch);
+    expect(
+      StampRead.fromJson({'state': 'drawer'}).summary.$1,
+      Criterion.mismatch,
+    );
+    // Le cachet annoncé survit au brouillon gardé sans réseau.
+    final kept = RecipientInfo.fromJson(
+      RecipientInfo(
+        name: 'YAO Koffi',
+        idNumber: '',
+        phone: '',
+        date: DateTime(2026, 12, 22),
+        stamp: true,
+      ).toJson(),
+    );
+    expect(kept.stamp, isTrue);
+    expect(RecipientInfo.fromJson({'name': 'X'}).stamp, isFalse);
+    final d = Delivery.fromJson({'id': 1, 'id_policy': 'always'});
+    expect(d.idAlwaysRequired, isTrue);
+    expect(Delivery.fromJson({'id': 2}).idPolicy, 'no_stamp');
+  });
 }

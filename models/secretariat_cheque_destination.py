@@ -167,6 +167,24 @@ class SecretariatChequeDestination(models.Model):
              "Toute remise confirmée sans décharge conforme est signalée au "
              "Responsable.",
     )
+    discharge_id_policy = fields.Selection(
+        [
+            ('no_stamp', "Seulement sans cachet du fournisseur"),
+            ('always', "À chaque remise"),
+        ],
+        string="Pièce d'identité du coursier",
+        default='no_stamp',
+        required=True,
+        tracking=True,
+        help="La décharge porte la photocopie du chèque, le CACHET du "
+             "fournisseur et la signature de la personne venue retirer le "
+             "chèque (le plus souvent son coursier).\n"
+             "Seulement sans cachet : la photocopie de la pièce d'identité "
+             "du coursier (et son numéro) n'est exigée que si la décharge "
+             "ne porte pas le cachet du fournisseur.\n"
+             "À chaque remise : la pièce d'identité est exigée même avec "
+             "le cachet.",
+    )
     notify_daily = fields.Boolean(
         string="Récapitulatif quotidien",
         default=True,

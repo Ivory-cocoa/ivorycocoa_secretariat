@@ -8,11 +8,11 @@ class AppConfig {
 
   /// Version affichée et envoyée au serveur. Doit rester égale à celle de
   /// pubspec.yaml (vérifié par un test).
-  static const String version = '1.1.2';
+  static const String version = '1.2.0';
 
   /// Numéro de build (après le « + » dans pubspec.yaml), comparé au
   /// ``version_code`` publié dans Odoo pour proposer la mise à jour.
-  static const int versionCode = 9;
+  static const int versionCode = 10;
 
   /// Serveur Odoo. Production par défaut ; `--dart-define=BASE_URL=…` pour un
   /// serveur d'essai (build_apk.sh produit alors un APK « (test) »).

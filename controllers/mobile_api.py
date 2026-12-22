@@ -176,6 +176,17 @@ def _ids(value):
     return result
 
 
+def _stamp_flag(value):
+    """« La décharge porte le cachet du fournisseur » : True / False, ou
+    None si l'application ne l'a pas dit (versions d'avant 1.2.0, ou pas
+    encore saisi)."""
+    if value is None or value == '':
+        return None
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ('1', 'true', 'yes', 'oui', 'on')
+
+
 # ---------------------------------------------------------------------------
 # Sérialisation
 # ---------------------------------------------------------------------------
@@ -459,6 +470,7 @@ class SecretariatMobileApi(http.Controller):
         # est validée ensuite. Les versions 1.0.3 à 1.0.5 envoient encore la
         # pièce saisie avant la photo : elle est confrontée dès la réponse.
         id_number = form.get('recipient_id_number')
+        stamp = _stamp_flag(form.get('supplier_stamp'))
         deliveries = request.env['secretariat.cheque.delivery'].browse(ids).exists()
         if not deliveries or len(deliveries) != len(set(ids)):
             return fail('VALIDATION', _("Chèque introuvable."), 404)
@@ -466,7 +478,7 @@ class SecretariatMobileApi(http.Controller):
         if client_uuid:
             existing = Check.sudo().search([('client_uuid', '=', client_uuid)], limit=1)
             if existing and existing.user_id == user:
-                return ok(existing.with_env(request.env)._to_api(deliveries, id_number))
+                return ok(existing.with_env(request.env)._to_api(deliveries, id_number, stamp))
         files = []
         for storage in request.httprequest.files.getlist('photos'):
             raw = storage.read(MAX_PHOTO_BYTES + 1)
@@ -481,7 +493,7 @@ class SecretariatMobileApi(http.Controller):
             return fail('TOO_MANY', _("Trop de contrôles en une heure : patientez un peu."), 429)
         check = Check._create_and_run(deliveries, files, channel='mobile',
                                       client_uuid=client_uuid)
-        return ok(check._to_api(deliveries, id_number))
+        return ok(check._to_api(deliveries, id_number, stamp))
 
     def _check(self, check_id, user):
         check = request.env['secretariat.cheque.discharge.check'].browse(int(check_id)).exists()
@@ -493,10 +505,12 @@ class SecretariatMobileApi(http.Controller):
 
     @_route('/discharge-checks/<int:check_id>', ['GET'])
     @endpoint()
-    def get_check(self, check_id, user=None, delivery_ids='', recipient_id_number=None, **kw):
+    def get_check(self, check_id, user=None, delivery_ids='', recipient_id_number=None,
+                  supplier_stamp=None, **kw):
         check = self._check(check_id, user)
         chosen = request.env['secretariat.cheque.delivery'].browse(_ids(delivery_ids)).exists()
-        return ok(check._to_api(chosen or check.delivery_id, recipient_id_number))
+        return ok(check._to_api(chosen or check.delivery_id, recipient_id_number,
+                                _stamp_flag(supplier_stamp)))
 
     @_route('/deliveries/confirm', ['POST'])
     @endpoint()
@@ -524,6 +538,8 @@ class SecretariatMobileApi(http.Controller):
             recipient_id_number=data.get('recipient_id_number') or False,
             recipient_id_kind=(data.get('recipient_id_kind') or '').strip() or False,
             recipient_phone=data.get('recipient_phone') or False,
+            # Absent (application d'avant 1.2.0) : pas de cachet, pièce exigée.
+            supplier_stamp=bool(_stamp_flag(data.get('supplier_stamp'))),
             reason=data.get('reason') or False,
             note=(data.get('note') or '').strip() or False)
         return ok({'items': [delivery_to_api(d) for d in deliveries], **result})

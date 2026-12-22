@@ -3,10 +3,12 @@
 /**
  * Guichet de remise des chèques — l'écran guidé de la secrétaire dans Odoo.
  *
- * Cinq étapes : 1. le chèque · 2. la décharge signée · 3. sa lecture et
- * son contrôle par l'IA · 4. qui le reçoit (prérempli par la lecture de la
- * pièce d'identité photocopiée sur la décharge, que la secrétaire compare à
- * la pièce présentée) · 5. la confirmation. Un récapitulatif reste visible
+ * Cinq étapes : 1. le chèque · 2. la décharge signée (photocopie du
+ * chèque, cachet du fournisseur, signature du coursier — à défaut de
+ * cachet, photocopie de sa pièce d'identité) · 3. sa lecture et son
+ * contrôle par l'IA · 4. qui le reçoit (cachet et identité préremplis par
+ * la lecture, que la secrétaire compare à ce qu'on lui présente) · 5. la
+ * confirmation. Un récapitulatif reste visible
  * à droite. Toutes les règles (droits, contrôle, justification,
  * décision selon la destination) sont celles du serveur
  * (`secretariat.cheque.desk`) : l'écran ne fait que guider.
@@ -52,10 +54,10 @@ export const STEPS = [
 export const CHECKLIST = [
     { key: "copy", title: "Photocopie du chèque, en entier",
       text: "Numéro, montant, bénéficiaire et la ligne du bas lisibles. Le chèque original part avec le bénéficiaire." },
-    { key: "idcopy", title: "Photocopie de sa pièce d'identité, sur la même feuille",
-      text: "CNI ou passeport : numéro, nom et photo lisibles. Comparez-la à la pièce qu'il vous présente." },
-    { key: "signature", title: "Signature du bénéficiaire, au stylo bleu",
-      text: "Avec la date de remise. Les signatures reproduites par la photocopie (celle d'ICP sur le chèque, celle de la pièce d'identité) ne comptent pas." },
+    { key: "stamp", title: "Cachet du fournisseur, apposé sur la feuille",
+      text: "À l'encre, lisible. Pas de cachet : la photocopie de la pièce d'identité du coursier (numéro, nom et photo lisibles), sur la même feuille. Le cachet d'ICP sur le chèque ne compte pas." },
+    { key: "signature", title: "Signature du coursier, au stylo",
+      text: "Avec son nom et la date de remise. Les signatures reproduites par la photocopie (celle d'ICP sur le chèque, celle de la pièce d'identité) ne comptent pas." },
     { key: "clear", title: "Rien ne couvre le numéro ni le montant",
       text: "Écrire à côté ou en dessous du chèque, pas sur les chiffres." },
 ];
@@ -64,12 +66,25 @@ const SIGNATURE = {
     handwritten: { tone: "ok", text: "Ajoutée à la main" },
     unclear: { tone: "warn", text: "Douteuse : vérifiez la décharge de vos yeux" },
     copied: { tone: "bad", text: "Photocopiée : pas signée lors de la remise" },
-    none: { tone: "bad", text: "Aucune signature du bénéficiaire" },
+    none: { tone: "bad", text: "Aucune signature de la personne" },
+};
+
+/** Cachet du fournisseur lu sur la décharge (état renvoyé par le serveur). */
+const STAMP = {
+    applied: { tone: "ok", text: "Apposé sur la décharge" },
+    unclear: { tone: "warn", text: "Douteux : vérifiez la décharge de vos yeux" },
+    copied: { tone: "bad", text: "Photocopié : pas apposé lors de la remise" },
+    drawer: { tone: "bad", text: "Seul le cachet d'ICP (sur le chèque) est visible" },
+    none: { tone: "bad", text: "Aucun cachet du fournisseur" },
 };
 
 function emptyRecipient(today) {
     return {
-        mode: "self", name: "", idType: "cni", idNumber: "", phone: "", date: today || "",
+        // Le plus souvent, un coursier du fournisseur retire le chèque.
+        mode: "proxy", name: "", idType: "cni", idNumber: "", phone: "", date: today || "",
+        // La décharge porte le cachet du fournisseur (prérempli par la
+        // lecture tant que la secrétaire n'a pas touché la case).
+        stamp: false, stampTouched: false,
         // Identité lue sur la décharge (null : rien de lu, saisie à la main)
         // et « j'ai comparé avec la pièce présentée ».
         proposed: null, compared: false,
@@ -83,9 +98,10 @@ function freshFlow(today) {
         siblings: [],
         chosenIds: [],
         canAct: true,
-        rules: { ai_active: false, discharge_required: true, total_display: "", count: 0, min_date: false },
+        rules: { ai_active: false, discharge_required: true, total_display: "", count: 0, min_date: false,
+            id_required_with_stamp: false },
         recipient: emptyRecipient(today),
-        checklist: { copy: false, idcopy: false, signature: false, clear: false },
+        checklist: { copy: false, stamp: false, signature: false, clear: false },
         files: [],
         check: null,
         checking: false,
@@ -608,6 +624,56 @@ export class SecretariatChequeDesk extends Component {
         }
     }
 
+    /** Le cachet lu préremplit la case, tant que la secrétaire n'y a pas touché. */
+    applyStamp(read) {
+        const r = this.flow.recipient;
+        if (!r.stampTouched) {
+            r.stamp = Boolean(read && read.proves);
+        }
+    }
+
+    setStamp(value) {
+        const r = this.flow.recipient;
+        r.stamp = value;
+        r.stampTouched = true;
+        this.flow.recipientDone = false;
+    }
+
+    /** La pièce d'identité est exigée : pas de cachet, ou destination qui
+     *  la veut à chaque remise. */
+    get idRequired() {
+        return !this.flow.recipient.stamp || Boolean(this.flow.rules.id_required_with_stamp);
+    }
+
+    /** « J'ai comparé avec la pièce présentée » : seulement quand une pièce
+     *  est en jeu (exigée, ou un numéro saisi) et que la lecture a proposé
+     *  quelque chose. */
+    get needsCompare() {
+        const r = this.flow.recipient;
+        return Boolean(r.proposed) && (this.idRequired || Boolean((r.idNumber || "").trim()));
+    }
+
+    /** Le cachet lu sur la décharge (étape 3 et 4). */
+    get stampRead() {
+        const check = this.flow.check;
+        const read = (check && check.stamp_read) || { state: "none" };
+        const info = STAMP[read.state] || STAMP.none;
+        let tone = info.tone;
+        let text = info.text;
+        if (read.seen && read.name_result === "mismatch") {
+            tone = "bad";
+            text = "Au nom d'un autre que le bénéficiaire";
+        } else if (read.state === "applied" && read.name_result === "unread") {
+            tone = "warn";
+            text = "Apposé, nom illisible : vérifiez-le de vos yeux";
+        } else if (read.state === "applied" && read.name_result === "near") {
+            text = "Apposé, nom approchant du bénéficiaire";
+        }
+        const icon = { ok: "fa-check-circle sec-desk__ok", warn: "fa-question-circle sec-desk__warn",
+            bad: "fa-times-circle sec-desk__bad" }[tone];
+        return { ...read, tone, text, icon, name: read.name || "", details: read.details || "" };
+    }
+
     useReadName() {
         this.flow.recipient.name = this.proposed.name;
     }
@@ -648,7 +714,10 @@ export class SecretariatChequeDesk extends Component {
     get noIdentityText() {
         const check = this.flow.check;
         if (check && check.decision_verdict === "unavailable") {
-            return "La décharge n'a pas pu être lue pour l'instant : saisissez le nom et la pièce d'identité de la personne.";
+            return "La décharge n'a pas pu être lue pour l'instant : dites si elle porte le cachet du fournisseur, saisissez le nom de la personne et, sans cachet, sa pièce d'identité.";
+        }
+        if (!this.idRequired) {
+            return "Le cachet du fournisseur tient lieu de pièce d'identité : saisissez le nom de la personne qui reçoit le chèque.";
         }
         return check && check.id_document_seen
             ? "Le numéro de la pièce d'identité est illisible sur la décharge : saisissez-le d'après la pièce présentée."
@@ -673,10 +742,15 @@ export class SecretariatChequeDesk extends Component {
         if ((r.name || "").trim().length < 3) {
             errors.push({ field: "name", text: "Nom et prénoms de la personne qui reçoit le chèque." });
         }
-        if ((r.idNumber || "").replace(/[^0-9A-Za-z]/g, "").length < ID_MIN_CHARS) {
-            errors.push({ field: "idNumber", text: "Numéro de la pièce d'identité : il figure sur la pièce présentée et sur la décharge." });
+        const idChars = (r.idNumber || "").replace(/[^0-9A-Za-z]/g, "").length;
+        if (this.idRequired && idChars < ID_MIN_CHARS) {
+            errors.push({ field: "idNumber", text: r.stamp
+                ? "Numéro de la pièce d'identité : la destination l'exige même avec le cachet du fournisseur."
+                : "Sans cachet du fournisseur, le numéro de la pièce d'identité est exigé : il figure sur la pièce présentée et sur la décharge." });
+        } else if (!this.idRequired && idChars && idChars < ID_MIN_CHARS) {
+            errors.push({ field: "idNumber", text: "Numéro incomplet : complétez-le ou laissez-le vide (le cachet suffit)." });
         }
-        if (r.proposed && !r.compared) {
+        if (this.needsCompare && !r.compared) {
             errors.push({ field: "compared", text: "Comparez avec la pièce présentée, puis cochez la case." });
         }
         if (!r.date) {
@@ -719,7 +793,7 @@ export class SecretariatChequeDesk extends Component {
             this.state.busy = true;
             try {
                 flow.check = await this.call("desk_check_decision",
-                    [flow.check.id, flow.chosenIds, this.idNumberValue]);
+                    [flow.check.id, flow.chosenIds, this.idNumberValue, flow.recipient.stamp]);
             } finally {
                 this.state.busy = false;
             }
@@ -749,6 +823,11 @@ export class SecretariatChequeDesk extends Component {
     /** Pièce à confronter par le serveur : seulement une fois validée. */
     get idForDecision() {
         return this.flow.recipientDone ? this.idNumberValue : null;
+    }
+
+    /** Cachet annoncé, confronté par le serveur : seulement une fois validé. */
+    get stampForDecision() {
+        return this.flow.recipientDone ? this.flow.recipient.stamp : null;
     }
 
     // Étape 2 : la décharge ------------------------------------------------
@@ -937,6 +1016,9 @@ export class SecretariatChequeDesk extends Component {
             r.proposed = null;
         }
         r.compared = false;
+        if (!r.stampTouched) {
+            r.stamp = false;
+        }
         this.flow.recipientDone = false;
         this.flow.acknowledged = false;
     }
@@ -1003,8 +1085,10 @@ export class SecretariatChequeDesk extends Component {
                 flow.chosenIds,
                 flow.files.map((f) => ({ name: f.name, mimetype: f.mimetype, data: f.data })),
             ]);
-            // L'identité lue sur la décharge préremplit « Qui le reçoit ».
+            // Le cachet et l'identité lus sur la décharge préremplissent
+            // « Qui le reçoit ».
             this.applyIdentity(flow.check.identity_read);
+            this.applyStamp(flow.check.stamp_read);
         } catch {
             flow.step = 2;
         } finally {
@@ -1036,7 +1120,8 @@ export class SecretariatChequeDesk extends Component {
         flow.chosenIds = next;
         await this.loadRules();
         flow.check = await this.call("desk_check_decision",
-            [flow.check.id, flow.chosenIds, this.idForDecision]);
+            [flow.check.id, flow.chosenIds, this.idForDecision, this.stampForDecision]);
+        this.applyStamp(flow.check.stamp_read);
     }
 
     async addSuggested(id) {
@@ -1068,21 +1153,32 @@ export class SecretariatChequeDesk extends Component {
                     return { tone: "info", icon: "fa-cloud", title: "Contrôle momentanément indisponible", short: "Contrôle différé",
                         text: "Vous pouvez confirmer : la décharge sera contrôlée automatiquement plus tard." };
                 }
-                // Chèque et signature reconnus, mais pièce d'identité non lue :
-                // une justification sera exigée à la confirmation, on l'annonce
-                // dès maintenant au lieu d'afficher un résultat tout vert.
+                // Chèque et signature reconnus, mais ni cachet du fournisseur
+                // ni pièce d'identité lisible : une justification sera exigée à
+                // la confirmation, on l'annonce dès maintenant au lieu
+                // d'afficher un résultat tout vert.
                 const read = check.identity_read;
-                if (read && !read.usable && !this.flow.recipientDone) {
+                const stamp = check.stamp_read || {};
+                const needsId = !stamp.proves || check.id_required_with_stamp;
+                if (read && !read.usable && needsId && !this.flow.recipientDone) {
+                    const why = stamp.proves
+                        ? "La destination exige la pièce d'identité même avec le cachet du fournisseur. "
+                        : "Aucun cachet du fournisseur n'a été reconnu. ";
                     return { tone: "warn", icon: "fa-id-card-o",
-                        title: "Chèque et signature reconnus, pièce d'identité non lue", short: "Pièce non lue",
-                        text: (read.seen
+                        title: stamp.proves ? "Chèque, cachet et signature reconnus, pièce d'identité non lue"
+                            : "Chèque et signature reconnus, ni cachet ni pièce d'identité lisible",
+                        short: stamp.proves ? "Pièce non lue" : "Ni cachet ni pièce",
+                        text: why + (read.seen
                             ? "Le numéro de la pièce est illisible sur la photocopie."
                             : "La photocopie de la pièce d'identité n'apparaît pas sur la décharge.")
-                            + "\nRemplacez la décharge par une photocopie complète. Sinon, vous saisirez le numéro"
-                            + " de la pièce présentée à l'étape suivante et une justification sera demandée." };
+                            + "\nSi la décharge porte le cachet du fournisseur, vous le direz à l'étape suivante."
+                            + " Sinon, remplacez-la par une photocopie complète, ou saisissez le numéro de la pièce"
+                            + " présentée : une justification sera demandée." };
                 }
                 return { tone: "ok", icon: "fa-check-circle", title: "Décharge reconnue", short: "Décharge reconnue",
-                    text: "C'est la photocopie de ce chèque, signée par le bénéficiaire." };
+                    text: stamp.proves
+                        ? "C'est la photocopie de ce chèque, avec le cachet du fournisseur et une signature."
+                        : "C'est la photocopie de ce chèque, signée, avec la pièce d'identité de la personne." };
             }
             case "reason":
                 return { tone: "warn", icon: "fa-exclamation-triangle",
@@ -1130,6 +1226,9 @@ export class SecretariatChequeDesk extends Component {
         if (!seen && read.usable) {
             tone = "warn";
             text = "Pas de photocopie de la pièce : numéro écrit à la main";
+        } else if (!seen && check && check.stamp_read && check.stamp_read.proves && !check.id_required_with_stamp) {
+            tone = "ok";
+            text = "Pas de photocopie de pièce : inutile, le cachet suffit";
         } else if (!seen) {
             tone = "bad";
             text = "Photocopie de la pièce absente";
@@ -1250,6 +1349,7 @@ export class SecretariatChequeDesk extends Component {
             recipient_name: r.name.trim(),
             recipient_id_number: this.idNumberValue,
             recipient_id_kind: r.idType,
+            supplier_stamp: Boolean(r.stamp),
             recipient_phone: (r.phone || "").trim(),
             note: (flow.note || "").trim(),
         };

@@ -41,6 +41,7 @@ PROTECTED_FIELDS = {
     'delivery_recorded_on', 'recipient_name', 'recipient_id_number',
     'recipient_id_kind', 'recipient_id_expiry', 'recipient_id_source',
     'recipient_phone', 'discharge_attachment_ids', 'reset_count',
+    'discharge_stamp', 'discharge_stamp_name',
     'anomaly_notified', 'discharge_check_id', 'discharge_ai_state',
     'discharge_ai_reason', 'discharge_ai_retries', 'discharge_reviewed_by_id',
     'discharge_reviewed_on', 'confirm_channel',
@@ -195,11 +196,22 @@ class SecretariatChequeDelivery(models.Model):
         string="Confirmation saisie le", readonly=True)
     recipient_name = fields.Char(
         string="Remis à", readonly=True, tracking=True,
-        help="Personne qui a reçu le chèque et signé la décharge : le "
-             "bénéficiaire ou son mandataire.")
+        help="Personne qui a retiré le chèque et signé la décharge : le "
+             "plus souvent le coursier du fournisseur, parfois le "
+             "fournisseur lui-même.")
+    discharge_stamp = fields.Boolean(
+        string="Cachet du fournisseur", readonly=True, copy=False,
+        help="La décharge porte le cachet du fournisseur (dit par la "
+             "secrétaire, d'après la lecture de la décharge). Il tient lieu "
+             "de pièce d'identité, sauf si la destination exige la pièce à "
+             "chaque remise.")
+    discharge_stamp_name = fields.Char(
+        string="Nom lu sur le cachet", readonly=True, copy=False)
     recipient_id_number = fields.Char(
         string="Pièce d'identité", readonly=True,
-        help="Numéro de la pièce d'identité présentée.")
+        help="Numéro de la pièce d'identité de la personne qui a retiré le "
+             "chèque : exigé quand la décharge ne porte pas le cachet du "
+             "fournisseur.")
     recipient_id_kind = fields.Selection(
         lambda self: self._id_kind_selection(),
         string="Type de pièce", readonly=True)
@@ -546,15 +558,52 @@ class SecretariatChequeDelivery(models.Model):
     # ------------------------------------------------------------------
     # Confirmation de la remise (appelée par l'assistant)
     # ------------------------------------------------------------------
-    @api.model
-    def _check_recipient_id_number(self, recipient_id_number):
-        """La pièce d'identité de la personne qui reçoit le chèque figure
-        toujours sur la décharge : son numéro est exigé à chaque remise."""
+    def _id_required(self, stamp=False):
+        """La pièce d'identité de la personne qui retire le chèque est
+        exigée : la décharge ne porte pas le cachet du fournisseur, ou une
+        des destinations l'exige à chaque remise."""
+        if not stamp:
+            return True
+        return 'always' in self.sudo().mapped('destination_id.discharge_id_policy')
+
+    def _check_recipient_id_number(self, recipient_id_number, stamp=False):
+        """Sans cachet du fournisseur (ou si la destination l'exige
+        toujours), le numéro de la pièce d'identité de la personne qui
+        reçoit le chèque est exigé ; facultatif sinon, mais complet s'il est
+        saisi."""
         from .discharge_reader import id_number_key
-        if len(id_number_key(recipient_id_number)) < ID_NUMBER_MIN_CHARS:
+        key = id_number_key(recipient_id_number)
+        if not self._id_required(stamp) and not key:
+            return
+        if len(key) < ID_NUMBER_MIN_CHARS:
+            if not self._id_required(stamp):
+                raise UserError(_(
+                    "Numéro de pièce d'identité incomplet : complétez-le ou "
+                    "laissez-le vide (la décharge porte le cachet du fournisseur)."))
+            if stamp:
+                raise UserError(_(
+                    "Indiquez le numéro de la pièce d'identité de la personne qui "
+                    "reçoit le chèque (CNI, passeport…) : la destination l'exige "
+                    "même avec le cachet du fournisseur."))
             raise UserError(_(
-                "Indiquez le numéro de la pièce d'identité de la personne qui "
-                "reçoit le chèque (CNI, passeport…) : il figure sur la décharge."))
+                "Sans cachet du fournisseur sur la décharge, indiquez le numéro "
+                "de la pièce d'identité de la personne qui reçoit le chèque "
+                "(CNI, passeport…) : sa photocopie figure sur la décharge."))
+
+    def _stamp_expected_names(self):
+        """Noms qu'un cachet du fournisseur peut porter : le bénéficiaire du
+        chèque, le nom du contact et celui de sa société."""
+        self.ensure_one()
+        partner = self.sudo().partner_id
+        names = [self.beneficiary, partner.name, partner.commercial_company_name,
+                 partner.parent_id.name]
+        return [n for n in dict.fromkeys(filter(None, names))]
+
+    def _drawer_names(self):
+        """L'émetteur des chèques : son cachet ne vaut jamais celui du
+        fournisseur."""
+        from .discharge_reader import DRAWER_NAMES
+        return list(dict.fromkeys(filter(None, [self.sudo().company_id.name, *DRAWER_NAMES])))
 
     @api.model
     def _clean_identity(self, identity, recipient_id_number):
@@ -577,11 +626,15 @@ class SecretariatChequeDelivery(models.Model):
         }
 
     def _confirm_delivery(self, delivered_date, recipient_name, recipient_id_number,
-                          recipient_phone, uploads, note=False, identity=None):
+                          recipient_phone, uploads, note=False, identity=None,
+                          supplier_stamp=False, stamp_name=False):
         """Marque ``self`` comme remis.
 
         ``identity`` : ce que le contrôle de la décharge sait de la pièce
-        d'identité (voir ``_clean_identity``).
+        d'identité (voir ``_clean_identity``). ``supplier_stamp`` : la
+        décharge porte le cachet du fournisseur (la pièce n'est alors exigée
+        que si la destination le veut) ; ``stamp_name`` : nom lu sur le
+        cachet.
 
         ``uploads`` : liste de ``(nom, données base64, type MIME)``. Chaque
         fiche reçoit SA copie de la décharge (le fichier lui-même n'est stocké
@@ -611,7 +664,8 @@ class SecretariatChequeDelivery(models.Model):
         recipient_name = (recipient_name or "").strip()
         if not recipient_name:
             raise UserError(_("Indiquez à qui le chèque a été remis."))
-        self._check_recipient_id_number(recipient_id_number)
+        supplier_stamp = bool(supplier_stamp)
+        self._check_recipient_id_number(recipient_id_number, stamp=supplier_stamp)
         for name, _data, mimetype in uploads:
             if not (mimetype or '').startswith(DISCHARGE_MIMETYPES):
                 raise UserError(_(
@@ -625,8 +679,11 @@ class SecretariatChequeDelivery(models.Model):
                 ", ".join(required.mapped('destination_id.name'))))
 
         identity_values = self._clean_identity(identity, recipient_id_number)
+        if not (recipient_id_number or '').strip():
+            identity_values = dict.fromkeys(identity_values, False)
+        stamp_name = ((stamp_name or '').strip()[:128] or False) if supplier_stamp else False
         expiry = identity_values['recipient_id_expiry']
-        source_label = dict(ID_SOURCES)[identity_values['recipient_id_source']]
+        source_label = dict(ID_SOURCES).get(identity_values['recipient_id_source'], '')
         trusted = self._trusted()
         Attachment = self.env['ir.attachment'].sudo()
         stamp = fields.Datetime.now()
@@ -648,6 +705,8 @@ class SecretariatChequeDelivery(models.Model):
                 'delivery_recorded_on': stamp,
                 'confirm_channel': 'web',
                 'recipient_name': recipient_name,
+                'discharge_stamp': supplier_stamp,
+                'discharge_stamp_name': stamp_name,
                 'recipient_id_number': (recipient_id_number or "").strip() or False,
                 **identity_values,
                 'recipient_phone': (recipient_phone or "").strip() or False,
@@ -657,13 +716,18 @@ class SecretariatChequeDelivery(models.Model):
             })
             if note:
                 delivery.note = "\n".join(filter(None, [delivery.note, note]))
+            proofs = []
+            if supplier_stamp:
+                proofs.append(_("cachet du fournisseur « %s »", stamp_name) if stamp_name
+                              else _("cachet du fournisseur"))
+            if recipient_id_number:
+                proofs.append(_("pièce n° %(number)s — %(origin)s",
+                                number=recipient_id_number, origin=source_label.lower()))
             body = _(
                 "Chèque remis le %(date)s à %(recipient)s%(id)s.",
                 date=format_date(self.env, delivered_date),
                 recipient=recipient_name,
-                id=(_(" (pièce n° %(number)s — %(origin)s)",
-                      number=recipient_id_number, origin=source_label.lower())
-                    if recipient_id_number else ""))
+                id=(" (%s)" % " ; ".join(proofs)) if proofs else "")
             if expiry and expiry < delivered_date:
                 body += " " + _("Pièce d'identité expirée depuis le %s.",
                                 format_date(self.env, expiry))
@@ -712,6 +776,10 @@ class SecretariatChequeDelivery(models.Model):
             'delivered_date': _api_d(delivery.delivered_date),
             'delivered_by': delivery.delivered_by_id.name or '',
             'recipient_name': delivery.recipient_name or '',
+            'discharge_stamp': delivery.discharge_stamp,
+            'discharge_stamp_name': delivery.discharge_stamp_name or '',
+            # Pièce d'identité exigée même avec le cachet du fournisseur ?
+            'id_policy': delivery.destination_id.sudo().discharge_id_policy or 'no_stamp',
             'recipient_id_number': delivery.recipient_id_number or '',
             'recipient_id_kind': delivery.recipient_id_kind or '',
             'recipient_id_expiry': _api_d(delivery.recipient_id_expiry),
@@ -790,6 +858,8 @@ class SecretariatChequeDelivery(models.Model):
             'delivered_by_id': False,
             'delivery_recorded_on': False,
             'recipient_name': False,
+            'discharge_stamp': False,
+            'discharge_stamp_name': False,
             'recipient_id_number': False,
             'recipient_id_kind': False,
             'recipient_id_expiry': False,
@@ -1077,9 +1147,10 @@ class SecretariatChequeDelivery(models.Model):
                 continue
             state = {'match': 'ok', 'uncertain': 'review',
                      'poor_photo': 'review'}.get(check.verdict, 'alert')
-            identity = check._identity(delivery.recipient_id_number or '')
-            if identity['message']:
-                check.reasons = "\n".join(filter(None, [check.reasons, identity['message']]))
+            proof = check._proof(delivery, id_number=delivery.recipient_id_number or '',
+                                 stamp=delivery.discharge_stamp)
+            if proof:
+                check.reasons = "\n".join(filter(None, [check.reasons] + proof))
                 if state == 'ok':
                     state = 'review'
             trusted.write({'discharge_check_id': check.id,

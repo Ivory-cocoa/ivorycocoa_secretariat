@@ -139,7 +139,7 @@ footer { color: var(--muted); font-size: 13.5px; margin-top: 60px; padding-top: 
 <ol class="steps">
     <li><b>Trouver le chèque</b> (numéro, nom du fournisseur ou douchette).</li>
     <li><b>Faire signer la décharge</b> par la personne qui reçoit le chèque, puis la scanner ou la photographier.</li>
-    <li><b>Laisser Odoo la lire et la contrôler</b> : numéro, montant, bénéficiaire, signature, pièce d'identité.</li>
+    <li><b>Laisser Odoo la lire et la contrôler</b> : numéro, montant, bénéficiaire, cachet du fournisseur, signature, et la pièce d'identité s'il y en a une.</li>
     <li><b>Vérifier l'identité</b> préremplie avec la pièce que la personne vous présente.</li>
     <li><b>Confirmer la remise.</b> La décharge est classée avec le chèque et la demande de paiement, pour la comptabilité.</li>
 </ol>
@@ -148,13 +148,14 @@ footer { color: var(--muted); font-size: 13.5px; margin-top: 60px; padding-top: 
 
 <section id="decharge">
 <h2>2. La décharge</h2>
-<p>La décharge est la preuve que le fournisseur a bien reçu son chèque. C'est <b>une seule feuille</b> qui porte :</p>
+<p>La décharge est la preuve que le fournisseur a bien reçu son chèque. Le plus souvent, c'est son <b>coursier</b> qui vient le retirer. C'est <b>une seule feuille</b> qui porte :</p>
 <ul>
     <li>la <b>photocopie du chèque</b>, en entier (numéro, montant, bénéficiaire et la ligne de chiffres du bas lisibles) ;</li>
-    <li>la <b>photocopie de la pièce d'identité</b> de la personne qui reçoit le chèque (CNI, passeport…) ;</li>
-    <li>sa <b>signature au stylo</b> (bleu de préférence), avec son nom, la date et la mention « Reçu le chèque ci-dessus ».</li>
+    <li>le <b>cachet du fournisseur</b>, apposé à l'encre sur la feuille, à côté du chèque ;</li>
+    <li>la <b>signature du coursier au stylo</b> (bleu de préférence), avec son nom, la date et la mention « Reçu le chèque ci-dessus ».</li>
 </ul>
-<div class="box warn"><b class="t">Seule la signature ajoutée au stylo compte.</b>La signature d'ICP imprimée sur le chèque et celle de la carte d'identité sont reproduites par la photocopie : elles ne valent pas signature du fournisseur.</div>
+<p><b>Le coursier n'a pas de cachet ?</b> On lui demande sa pièce d'identité (CNI, passeport…) et on met sa <b>photocopie</b> sur la même feuille, à la place du cachet. Son numéro est alors exigé dans Odoo.</p>
+<div class="box warn"><b class="t">Seuls le cachet et la signature ajoutés sur la feuille comptent.</b>La signature et le cachet d'ICP imprimés sur le chèque, comme la signature de la carte d'identité, sont reproduits par la photocopie : ils ne valent ni cachet du fournisseur, ni signature du coursier.</div>
 <p>Le chèque <b>original</b> part avec le fournisseur ; c'est la photocopie signée qui reste au secrétariat. Plusieurs chèques d'un même fournisseur peuvent figurer sur la même décharge.</p>
 <p>Besoin d'un modèle ? Sur la fiche d'un chèque, le bouton <span class="btn">Décharge à signer</span> imprime une décharge préremplie (facultative).</p>
 </section>
@@ -249,14 +250,19 @@ footer { color: var(--muted); font-size: 13.5px; margin-top: 60px; padding-top: 
 <p>Cliquez ensuite <span class="btn p">Lire et contrôler la décharge</span>. La lecture prend quelques secondes.</p>
 
 <h3>Étape 3 — Lecture et contrôle</h3>
-<p>Odoo compare ce qu'il attend avec ce qu'il lit sur la décharge : numéro, montant, bénéficiaire, signature au stylo, pièce d'identité. Un bandeau vert <b>« Décharge reconnue »</b> signifie que tout concorde.</p>
+<p>Odoo compare ce qu'il attend avec ce qu'il lit sur la décharge : numéro, montant, bénéficiaire, signature au stylo, <b>cachet du fournisseur</b> (au nom du bénéficiaire) et, sans cachet, pièce d'identité. Un bandeau vert <b>« Décharge reconnue »</b> signifie que tout concorde.</p>
 <figure><img src="/secretariat/guide/img/guichet_controle.jpg" alt="Guichet, étape 3 : décharge reconnue" loading="lazy" width="1600" height="1120">
 <figcaption>« Attendu (Odoo) » face à « Lu sur la décharge ». La loupe agrandit la photo.</figcaption></figure>
 
 <h3>Étape 4 — Qui le reçoit</h3>
-<p>Le nom et la pièce d'identité <b>lus sur la décharge</b> sont déjà remplis. <b>Comparez-les avec la pièce que la personne vous présente</b> et corrigez ce qui a été mal lu. Ajoutez son téléphone, puis cochez <b>« J'ai comparé ces informations… »</b>.</p>
+<p>Dites d'abord si la décharge porte <b>le cachet du fournisseur</b> : la réponse est déjà choisie quand Odoo a reconnu le cachet du bénéficiaire ; vérifiez-la de vos yeux.</p>
+<ul>
+    <li><b>Oui, cachet du fournisseur</b> : saisissez le nom du coursier (souvent déjà lu sur la décharge) et son téléphone. La pièce d'identité est facultative.</li>
+    <li><b>Non : pièce d'identité du coursier</b> : le numéro de sa pièce est exigé. Celui lu sur la photocopie est déjà rempli : <b>comparez-le avec la pièce qu'il vous présente</b>, corrigez ce qui a été mal lu, puis cochez <b>« J'ai comparé ces informations… »</b>.</li>
+</ul>
+<p>Saisissez le nom <b>du coursier</b>, pas celui du fournisseur : c'est lui qui signe la décharge.</p>
 <figure><img src="/secretariat/guide/img/guichet_qui.jpg" alt="Guichet, étape 4 : qui reçoit le chèque" loading="lazy" width="1600" height="1120">
-<figcaption>« Un mandataire » : la personne vient pour le compte du fournisseur (voir Cas particuliers).</figcaption></figure>
+<figcaption>Cachet du fournisseur reconnu : la pièce d'identité devient facultative.</figcaption></figure>
 
 <h3>Étape 5 — Confirmation</h3>
 <p>Relisez le résumé, ajoutez une observation si besoin, cochez <b>« Je confirme avoir remis ce chèque en main propre… »</b> puis <span class="btn g">✓ Confirmer la remise</span>.</p>
@@ -292,9 +298,10 @@ footer { color: var(--muted); font-size: 13.5px; margin-top: 60px; padding-top: 
 <table>
     <tr><th>Ce que dit Odoo</th><th>Que faire</th></tr>
     <tr><td>Photo floue, trop sombre, feuille coupée</td><td><span class="btn">Remplacer la décharge</span> / <span class="btn">Reprendre la photo</span>, avec plus de lumière et toute la feuille dans le cadre.</td></tr>
-    <tr><td>Pas de signature du bénéficiaire</td><td>Faites signer la photocopie au stylo, puis reprenez la photo. C'est le cas le plus fréquent.</td></tr>
+    <tr><td>Pas de signature</td><td>Faites signer la photocopie au stylo par le coursier, puis reprenez la photo. C'est le cas le plus fréquent.</td></tr>
+    <tr><td>Cachet absent, photocopié, ou au nom d'un autre</td><td>Faites apposer le cachet du fournisseur sur la feuille, puis reprenez la photo. Pas de cachet : faites photocopier la pièce d'identité du coursier sur la décharge et répondez « Non » à la question du cachet. Le cachet d'ICP sur le chèque ne compte jamais.</td></tr>
     <tr><td>Autre chèque, autre montant, autre bénéficiaire</td><td>Vous avez sans doute ouvert le mauvais chèque ou joint la mauvaise feuille : vérifiez. Ne remettez pas le chèque tant que ce n'est pas réglé.</td></tr>
-    <tr><td>Pièce d'identité absente, illisible ou différente</td><td>Faites photocopier la pièce sur la décharge. Si c'est impossible, la remise reste possible mais doit être <b>justifiée</b> en une phrase, et le Responsable du secrétariat en est averti.</td></tr>
+    <tr><td>Sans cachet : pièce d'identité absente, illisible ou différente</td><td>Faites photocopier la pièce sur la décharge. Si c'est impossible, la remise reste possible mais doit être <b>justifiée</b> en une phrase, et le Responsable du secrétariat en est averti.</td></tr>
     <tr><td>« Justification exigée »</td><td>Vous pourrez confirmer, mais Odoo vous demandera d'expliquer pourquoi à la dernière étape. Si la décharge peut être refaite, refaites-la plutôt.</td></tr>
     <tr><td>Remise bloquée</td><td>La décharge ne correspond pas au chèque. Reprenez la bonne décharge ou demandez au Responsable du secrétariat.</td></tr>
 </table>
@@ -315,8 +322,8 @@ footer { color: var(--muted); font-size: 13.5px; margin-top: 60px; padding-top: 
 <h2>11. Cas particuliers</h2>
 <details open><summary>Plusieurs chèques pour le même fournisseur</summary>
 <p>Une seule décharge peut porter les photocopies de plusieurs chèques. Au guichet, cochez les autres chèques proposés à l'étape 2 ; sur le tableau de bord, « Tout remettre » ouvre le guichet sur tous les chèques d'un même bénéficiaire. Si votre secrétariat ne propose pas ces autres chèques, remettez-les un par un.</p></details>
-<details><summary>La personne vient pour le compte du fournisseur (mandataire)</summary>
-<p>À l'étape « Qui le reçoit », choisissez <b>Un mandataire (pour son compte)</b> et saisissez SON nom et SA pièce d'identité : c'est elle qui signe la décharge.</p></details>
+<details><summary>Le coursier du fournisseur, ou le fournisseur lui-même</summary>
+<p>À l'étape « Qui le reçoit », <b>Son coursier (ou un mandataire)</b> est choisi d'office : saisissez le nom du coursier, c'est lui qui signe. Si le fournisseur vient en personne, choisissez <b>Le fournisseur lui-même</b>. Dans les deux cas, la règle est la même : cachet du fournisseur sur la décharge, ou à défaut photocopie de la pièce d'identité de la personne.</p></details>
 <details><summary>Pas de réseau sur le téléphone</summary>
 <p>L'application garde la remise sur le téléphone (« Sans réseau ») et l'envoie dès que le réseau revient. Le chèque affiche alors « remise en attente » : ne le remettez pas une deuxième fois. Pensez à ouvrir l'application une fois revenue au bureau.</p></details>
 <details><summary>Un chèque d'un autre secrétariat</summary>

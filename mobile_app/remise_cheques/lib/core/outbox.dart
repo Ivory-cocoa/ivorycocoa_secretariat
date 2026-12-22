@@ -153,8 +153,16 @@ class Outbox extends ChangeNotifier {
             idNumber: draft.recipient.idNumber,
           );
           draft.checkId = check.id;
-          if (check.decision == Decision.confirm ||
-              check.decision == Decision.skip) {
+          // Décision finale : cachet annoncé et pièce saisie confrontés à
+          // la lecture de la décharge.
+          final decided = await api.check(
+            check.id,
+            draft.deliveryIds,
+            idNumber: draft.recipient.idNumber,
+            stamp: draft.recipient.stamp,
+          );
+          if (decided.decision == Decision.confirm ||
+              decided.decision == Decision.skip) {
             await api.confirm(
               checkId: check.id,
               deliveryIds: draft.deliveryIds,
@@ -166,7 +174,7 @@ class Outbox extends ChangeNotifier {
           } else {
             draft
               ..status = DraftStatus.review
-              ..message = check.message;
+              ..message = decided.message;
             await update(draft);
           }
         } on ApiException catch (e) {

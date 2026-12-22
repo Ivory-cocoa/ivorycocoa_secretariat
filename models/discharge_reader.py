@@ -1,21 +1,27 @@
 # -*- coding: utf-8 -*-
 """Lecture de la décharge signée (photo ou scan) par Claude, puis contrôle.
 
-La décharge d'un chèque porte la PHOTOCOPIE du chèque remis et la signature
-de la personne qui l'a reçu. En pratique, c'est le plus souvent la
-photocopie du chèque elle-même, que le bénéficiaire signe (nom, date,
-« reçu ») ; le formulaire imprimé par Odoo reste possible. Sur une
-photocopie, la signature du TIREUR (reproduite sur le chèque) ne doit pas
-passer pour celle du bénéficiaire : le modèle dit si la signature vue a été
-ajoutée à la main sur la feuille ou si elle fait partie de la copie. La photo prise par la secrétaire est confiée à
-un modèle de vision (API Anthropic) qui TRANSCRIT ce qu'il voit, dans un JSON
-contraint par un schéma : type de document, chaque photocopie de chèque
-(numéro, montant, bénéficiaire, ligne magnétique), signature, qualité.
+Pratique des secrétariats : la décharge d'un chèque est la PHOTOCOPIE du
+chèque remis, qui porte le CACHET du fournisseur (apposé à l'encre sur la
+feuille) et la SIGNATURE de la personne venue retirer le chèque — le plus
+souvent un coursier du fournisseur. Quand le coursier n'a pas de cachet, la
+photocopie de SA PIÈCE D'IDENTITÉ est mise sur la décharge à la place. Le
+formulaire imprimé par Odoo reste possible.
+
+Sur une photocopie, la signature du TIREUR et le cachet d'ICP (reproduits
+avec le chèque) ne doivent passer ni pour la signature du coursier, ni pour
+le cachet du fournisseur : le modèle dit si ce qu'il voit a été ajouté à la
+main sur la feuille ou fait partie de la copie. La photo prise par la
+secrétaire est confiée à un modèle de vision (API Anthropic) qui TRANSCRIT
+ce qu'il voit, dans un JSON contraint par un schéma : type de document,
+chaque photocopie de chèque (numéro, montant, bénéficiaire, ligne
+magnétique), cachet, signature, pièce d'identité, qualité.
 
 Le modèle ne reçoit volontairement AUCUNE information sur le chèque attendu :
 il lirait ce qu'il s'attend à voir, et le contrôle perdrait son sens. La
-comparaison avec la fiche de remise (numéro, montant, bénéficiaire) est faite
-ensuite par ce module, de façon déterministe (``compare``).
+comparaison avec la fiche de remise (numéro, montant, bénéficiaire, nom du
+cachet) est faite ensuite par ce module, de façon déterministe
+(``compare``, ``stamp_check``).
 
 Paramètres système (écran « Contrôle des décharges ») :
   - ``ivorycocoa_secretariat.discharge_ai_api_key`` (sinon la clé de la
@@ -77,6 +83,15 @@ ID_KIND_LABELS = {
     'professional_card': "Carte professionnelle",
     'other': "Autre pièce",
 }
+#: Cachet du fournisseur : apposé à l'encre sur la feuille (seul valable),
+#: reproduit par la photocopie, douteux, ou absent.
+STAMP_INKS = ('applied_on_sheet', 'reproduced_by_copy', 'unclear', 'none')
+#: État retenu par le serveur (``stamp_state``) : « drawer » = le seul
+#: cachet vu est celui de l'émetteur du chèque (ICP), qui ne compte pas.
+STAMP_STATES = ('applied', 'unclear', 'copied', 'drawer', 'none')
+#: L'émetteur des chèques : son cachet, reproduit avec le chèque, n'est
+#: jamais celui du fournisseur.
+DRAWER_NAMES = ('IVORY COCOA PRODUCTS',)
 PHOTO_ISSUES = ('blurry', 'too_dark', 'glare', 'cropped', 'skewed', 'too_far',
                 'shadow', 'low_contrast')
 
@@ -139,6 +154,13 @@ SCHEMA = _obj({
         'expiry_date': _STR,
         'legibility': _enum(LEGIBILITY),
     }),
+    'supplier_stamp': _obj({
+        'present': {'type': 'boolean'},
+        'ink': _enum(STAMP_INKS),
+        'holder_name': _STR,
+        'details': _STR,
+        'legibility': _enum(LEGIBILITY),
+    }),
     'date_written': _STR,
     'photo_issues': {'type': 'array', 'items': _enum(PHOTO_ISSUES)},
     'overall_legibility': _enum(LEGIBILITY),
@@ -147,55 +169,74 @@ SCHEMA = _obj({
 
 SYSTEM_PROMPT = """\
 Tu examines la photo (ou le scan) d'une DÉCHARGE DE REMISE DE CHÈQUE, chez \
-IVORY COCOA PRODUCTS (Côte d'Ivoire). Le secrétariat remet un chèque à son \
-bénéficiaire (un fournisseur) ; celui-ci signe une décharge qui porte la \
-PHOTOCOPIE du chèque remis ET, d'ordinaire, la PHOTOCOPIE DE SA PIÈCE \
-D'IDENTITÉ (CNI, passeport…). Ta transcription sert à vérifier que la \
-décharge correspond bien au chèque, à la personne, et que celle-ci l'a \
-signée : transcris fidèlement ce qui est visible, sans rien deviner ni \
-corriger. Une valeur illisible ou absente vaut "" (chaîne vide).
+IVORY COCOA PRODUCTS (ICP, Côte d'Ivoire). Le secrétariat remet un chèque \
+émis par ICP à son bénéficiaire (un fournisseur, souvent une entreprise ou \
+une coopérative). Le chèque est le plus souvent retiré par un COURSIER du \
+fournisseur. La décharge porte alors : la PHOTOCOPIE du chèque remis, le \
+CACHET DU FOURNISSEUR apposé à l'encre sur la feuille, et la SIGNATURE du \
+coursier. Quand le coursier n'a pas de cachet, on met sur la décharge la \
+PHOTOCOPIE DE SA PIÈCE D'IDENTITÉ (CNI, passeport…) à la place du cachet. \
+Ta transcription sert à vérifier que la décharge correspond bien au chèque, \
+qu'elle porte le cachet du fournisseur ou la pièce de la personne, et que \
+celle-ci l'a signée : transcris fidèlement ce qui est visible, sans rien \
+deviner ni corriger. Une valeur illisible ou absente vaut "" (chaîne vide).
 
-Les deux formes de décharge :
-1. LA PLUS COURANTE : la PHOTOCOPIE DU CHÈQUE et, sur la même feuille, la \
-PHOTOCOPIE DE LA PIÈCE D'IDENTITÉ du bénéficiaire (recto, parfois verso), \
-feuille que le bénéficiaire a signée à la main au stylo, à côté, en dessous ou par-dessus \
-l'image du chèque, souvent avec son nom, la date, un numéro de pièce \
-d'identité ou de téléphone et une mention (« reçu », « reçu le … », « bon \
-pour décharge », « pour acquit »). Une telle feuille EST une décharge : \
+Les formes de décharge :
+1. LA PLUS COURANTE : la PHOTOCOPIE DU CHÈQUE, sur laquelle (à côté, en \
+dessous ou par-dessus l'image du chèque) ont été ajoutés le CACHET du \
+fournisseur et la SIGNATURE manuscrite du coursier, souvent avec son nom, \
+la date, un numéro de téléphone et une mention (« reçu », « reçu le … », \
+« bon pour décharge », « pour acquit »). Une telle feuille EST une \
+décharge : « discharge_with_cheque_copy ».
+2. La même chose SANS cachet, avec sur la même feuille la PHOTOCOPIE DE LA \
+PIÈCE D'IDENTITÉ de la personne (recto, parfois verso) : c'est aussi \
 « discharge_with_cheque_copy ».
-2. Un formulaire imprimé « DÉCHARGE DE REMISE DE CHÈQUE(S) » : texte « Je \
+3. Un formulaire imprimé « DÉCHARGE DE REMISE DE CHÈQUE(S) » : texte « Je \
 soussigné(e) … reconnais avoir reçu … », un tableau des chèques, des lignes \
-manuscrites (nom, pièce d'identité, téléphone, « Fait à … le … »), des \
-signatures, et un ou plusieurs cadres où figure la photocopie du chèque.
+manuscrites (nom, pièce d'identité, téléphone, « Fait à … le … »), un cadre \
+pour le cachet du fournisseur, des signatures, et un ou plusieurs cadres où \
+figure la photocopie du chèque.
 
 La photocopie d'un chèque ivoirien porte : le nom de la banque, « Payez \
 contre ce chèque » suivi du montant en lettres, le montant en chiffres dans \
 un cadre (souvent entre # ou *), « à l'ordre de » / bénéficiaire, le lieu et \
-la date, la SIGNATURE DU TIREUR (l'émetteur du chèque, en bas à droite du \
-chèque, souvent avec un cachet), et en bas la ligne magnétique (CMC7 : \
-groupes de chiffres séparés par des symboles). Le numéro du chèque (souvent \
-7 chiffres) est imprimé en haut du chèque ET au début de la ligne CMC7.
+la date, la SIGNATURE DU TIREUR (l'émetteur du chèque, ICP, en bas à droite \
+du chèque, souvent avec le CACHET D'ICP), et en bas la ligne magnétique \
+(CMC7 : groupes de chiffres séparés par des symboles). Le numéro du chèque \
+(souvent 7 chiffres) est imprimé en haut du chèque ET au début de la ligne \
+CMC7.
 
-TROIS SIGNATURES À NE PAS CONFONDRE — c'est le point le plus important :
-- la signature du TIREUR fait partie du chèque : sur une photocopie, elle \
-est reproduite comme le reste (même gris ou même noir que l'impression, \
-plate, à l'emplacement de la signature du chèque, souvent avec un cachet). \
-Elle ne prouve PAS la remise ;
-- la signature du BÉNÉFICIAIRE est ajoutée APRÈS la photocopie, à la main, \
-au stylo, directement sur la feuille : encre souvent bleue (ou noire plus \
-franche que la copie), trait vivant, parfois en surimpression du chèque, \
-souvent accompagnée d'un nom, d'une date ou de « reçu ».
+CE QUI NE PROUVE PAS LA REMISE — c'est le point le plus important :
+- la signature du TIREUR et le CACHET D'ICP (« IVORY COCOA PRODUCTS ») font \
+partie du chèque : sur une photocopie, ils sont reproduits comme le reste \
+(même gris ou même noir que l'impression, plats, à l'emplacement de la \
+signature du chèque). Ni l'un ni l'autre ne prouve la remise, et le cachet \
+d'ICP n'est JAMAIS le cachet du fournisseur ;
 - la signature du TITULAIRE imprimée sur la pièce d'identité (la CNI \
 ivoirienne et le passeport en portent une) est elle aussi reproduite par la \
 photocopie : elle ne prouve PAS la remise.
+
+CE QUI PROUVE LA REMISE, ajouté APRÈS la photocopie, directement sur la \
+feuille :
+- la SIGNATURE de la personne qui retire le chèque (le coursier, ou le \
+fournisseur lui-même) : tracée au stylo, encre souvent bleue (ou noire plus \
+franche que la copie), trait vivant, parfois par-dessus le cachet ou en \
+surimpression du chèque ;
+- le CACHET DU FOURNISSEUR : tampon encreur (souvent bleu, violet ou \
+rouge, parfois noir), rond ou rectangulaire, au nom de l'entreprise ou de \
+la coopérative bénéficiaire, avec parfois sa ville, son téléphone, son \
+NCC ou son RCCM. Il a la couleur et le relief de l'encre, déborde parfois \
+sur l'image du chèque, est souvent un peu de travers ou incomplet.
 Si les seules signatures visibles sont celles du tireur sur l'image du \
-chèque ou du titulaire sur l'image de la pièce, le bénéficiaire N'A PAS \
-signé : « recipient_signature_present » = false.
+chèque ou du titulaire sur l'image de la pièce, personne n'a signé la \
+décharge : « recipient_signature_present » = false. Si le seul cachet \
+visible est celui d'ICP, il n'y a pas de cachet du fournisseur.
 
 Indique dans « document_kind » :
 - « discharge_with_cheque_copy » : une décharge qui montre au moins une \
 photocopie de chèque — formulaire avec photocopie, OU photocopie de chèque \
-portant une signature ou une mention de réception ajoutée à la main ;
+portant une signature, un cachet ou une mention de réception ajoutés à la \
+main ;
 - « discharge_without_cheque_copy » : une décharge sans photocopie de chèque \
 visible (le tableau imprimé des chèques ne compte pas comme une photocopie) ;
 - « cheque_only » : un chèque (original ou photocopie) sur lequel RIEN n'a \
@@ -219,26 +260,27 @@ vraisemblablement le chèque original photographié (papier de chèque \
 coloré, talon ou perforation, fond de sécurité) ;
 - « legibility » : lisibilité de CE chèque.
 Les lignes du tableau imprimé du formulaire ne sont PAS des photocopies : \
-ne les mets pas dans « cheque_copies ». Les écritures manuscrites ajoutées \
-par le bénéficiaire (nom, date, « reçu ») ne changent pas ce qu'imprime le \
-chèque : ne les confonds pas avec le bénéficiaire ou la date du chèque.
+ne les mets pas dans « cheque_copies ». Les écritures manuscrites et le \
+cachet ajoutés sur la feuille ne changent pas ce qu'imprime le chèque : ne \
+les confonds pas avec le bénéficiaire ou la date du chèque, même s'ils \
+recouvrent en partie son image.
 
 Autres champs :
 - « form_references » : références imprimées par le formulaire (ex. \
 « Remise n° 123 », « Chèque 1234567 ») ; [] pour une simple photocopie ;
 - « drawer_signature_seen » : true si la signature du tireur est visible sur \
 l'image du chèque ;
-- « recipient_signature_present » : true si le bénéficiaire (ou son \
-mandataire) a signé : signature manuscrite dans la zone de signature du \
-formulaire, ou signature ajoutée à la main sur la photocopie. Jamais pour la \
-seule signature du tireur ;
+- « recipient_signature_present » : true si la personne qui retire le \
+chèque (coursier, mandataire ou fournisseur) a signé : signature manuscrite \
+dans la zone de signature du formulaire, ou ajoutée à la main sur la \
+photocopie (y compris par-dessus le cachet). Jamais pour la seule signature \
+du tireur ;
 - « recipient_signature_ink » : « handwritten_on_sheet » si cette signature \
 a manifestement été tracée au stylo sur la feuille photographiée (couleur ou \
 noirceur différente de la copie, trait d'encre) ; « reproduced_by_copy » si \
 elle a le même aspect que l'image photocopiée (elle a été photocopiée avec \
 le chèque, ce n'est donc pas une signature apposée à la remise) ; \
-« unclear » si tu ne peux pas trancher ; « none » si aucune signature du \
-bénéficiaire ;
+« unclear » si tu ne peux pas trancher ; « none » si aucune signature ;
 - « recipient_signature_location » : « form_signature_zone » (zone prévue \
 d'un formulaire), « near_cheque_copy » (à côté ou sous l'image du chèque), \
 « over_cheque_copy » (sur l'image du chèque, hors de la place de la \
@@ -246,10 +288,22 @@ signature du tireur), « none » ;
 - « receipt_mention_written » : la mention de réception manuscrite telle \
 qu'écrite (« reçu le 05/12/2026 », « bon pour décharge »…), sinon "" ;
 - « recipient_name_written », « date_written » : ce que la personne a \
-écrit à la main ;
+écrit à la main (son nom, la date) ;
 - « recipient_id_number_written » : un numéro de pièce d'identité ÉCRIT À \
 LA MAIN sur la feuille, s'il y en a un, sinon "" (celui de la photocopie \
 de la pièce va dans « id_document ») ;
+- « supplier_stamp » : le CACHET DU FOURNISSEUR (tout cachet autre que \
+celui d'ICP). « present » : true si un tel cachet est visible ; « ink » : \
+« applied_on_sheet » s'il a manifestement été apposé à l'encre sur la \
+feuille photographiée (couleur d'encre, netteté ou relief différents de la \
+copie), « reproduced_by_copy » s'il a le même aspect que l'image \
+photocopiée (il a été photocopié, il n'a donc pas été apposé à la \
+remise), « unclear » si tu ne peux pas trancher, « none » si aucun ; \
+« holder_name » : le nom de l'entreprise ou de la coopérative lu sur le \
+cachet, recopié tel quel (sigle compris) ; « details » : le reste du texte \
+lisible du cachet (ville, téléphone, NCC, RCCM, mention « la direction »…) ; \
+« legibility » : lisibilité du cachet. Mets "" pour un texte que tu ne \
+peux pas lire sans deviner ;
 - « id_document » : la PHOTOCOPIE DE LA PIÈCE D'IDENTITÉ portée sur la \
 décharge. « present » : true si une telle photocopie est visible ; \
 « kind » : « cni » (carte nationale d'identité), « passport », \
@@ -259,18 +313,19 @@ décharge. « present » : true si une telle photocopie est visible ; \
 carte, par exemple « CI001234567 », pas le NNI) recopié caractère par \
 caractère ; « surname », « given_names » : nom et prénoms imprimés ; \
 « expiry_date » : date d'expiration (jj/mm/aaaa si possible) ; \
-« legibility » : lisibilité de la pièce. La ligne magnétique et le numéro du \
-chèque ne sont pas une pièce d'identité. Le numéro, le nom et les prénoms de \
-la pièce sont REPRIS TELS QUELS sur la fiche de remise : recopie exactement \
-ce qui est imprimé (ne complète pas un caractère masqué ou flou, ne corrige \
-pas une orthographe), mets "" pour une valeur que tu ne peux pas lire, et \
-« legibility » = « poor » dès qu'un caractère du numéro ou du nom est \
-incertain ;
+« legibility » : lisibilité de la pièce. La ligne magnétique, le numéro du \
+chèque et le cachet ne sont pas une pièce d'identité. Le numéro, le nom et \
+les prénoms de la pièce sont REPRIS TELS QUELS sur la fiche de remise : \
+recopie exactement ce qui est imprimé (ne complète pas un caractère masqué \
+ou flou, ne corrige pas une orthographe), mets "" pour une valeur que tu ne \
+peux pas lire, et « legibility » = « poor » dès qu'un caractère du numéro \
+ou du nom est incertain ;
 - « photo_issues » : défauts de la photo qui gênent la lecture ;
 - « overall_legibility » : lisibilité de l'ensemble ;
 - « comments » : une ou deux phrases sur ce qui gêne ou étonne (ratures, \
-montant en chiffres et en lettres discordants, plusieurs chèques, \
-signature dont l'origine est douteuse…), sinon "".
+montant en chiffres et en lettres discordants, plusieurs chèques, cachet \
+d'un autre nom que le bénéficiaire, signature ou cachet dont l'origine est \
+douteuse…), sinon "".
 """
 
 USER_INSTRUCTION = (
@@ -453,6 +508,10 @@ def normalize_result(result):
     location = result.get('recipient_signature_location')
     location = location if location in SIGNATURE_LOCATIONS else 'none'
     id_doc = result.get('id_document') if isinstance(result.get('id_document'), dict) else {}
+    stamp = result.get('supplier_stamp') if isinstance(result.get('supplier_stamp'), dict) else {}
+    stamp_ink = stamp.get('ink') if stamp.get('ink') in STAMP_INKS else (
+        'unclear' if stamp.get('present') else 'none')
+    stamp_present = bool(stamp.get('present')) and stamp_ink != 'none'
     id_kind = id_doc.get('kind') if id_doc.get('kind') in ID_DOCUMENT_KINDS else (
         'other' if id_doc.get('present') else 'none')
     return {
@@ -475,6 +534,14 @@ def normalize_result(result):
             'given_names': text(id_doc.get('given_names')),
             'expiry_date': text(id_doc.get('expiry_date')),
             'legibility': id_doc.get('legibility') if id_doc.get('legibility') in LEGIBILITY else 'fair',
+        },
+        'supplier_stamp': {
+            'present': stamp_present,
+            'ink': stamp_ink if stamp_present else 'none',
+            'holder_name': text(stamp.get('holder_name')) if stamp_present else '',
+            'details': text(stamp.get('details')) if stamp_present else '',
+            'legibility': (stamp.get('legibility') if stamp.get('legibility') in LEGIBILITY
+                           else 'fair') if stamp_present else 'fair',
         },
         'date_written': text(result.get('date_written')),
         'photo_issues': [i for i in result.get('photo_issues') or [] if i in PHOTO_ISSUES],
@@ -550,6 +617,86 @@ def name_similarity(expected, read):
     joined = difflib.SequenceMatcher(None, ''.join(sorted(a)), ''.join(sorted(b))).ratio()
     return round(max(forward, joined), 2)
 
+
+
+# ---------------------------------------------------------------------------
+# Cachet du fournisseur
+# ---------------------------------------------------------------------------
+#: Mots de liaison absents d'un sigle (« Société Coopérative DE … »).
+_ACRONYM_SKIP = {'DE', 'DU', 'DES', 'D', 'LA', 'LE', 'LES', 'L', 'ET', 'A', 'AU', 'AUX'}
+
+
+def _acronym(value):
+    """Sigle d'un nom : initiales de ses mots, mots de liaison exceptés
+    (« Société Coopérative Agricole de Kavokiva » → « SCAK »)."""
+    value = unicodedata.normalize('NFKD', value or '')
+    value = ''.join(c for c in value if not unicodedata.combining(c)).upper()
+    words = [w for w in re.findall(r'[A-Z0-9]+', value) if w not in _ACRONYM_SKIP]
+    return ''.join(w[0] for w in words) if len(words) >= 3 else ''
+
+
+def holder_name_result(expected_names, read):
+    """Nom lu sur le cachet / bénéficiaire du chèque : 'match' | 'near' |
+    'mismatch' | 'unread'. ``expected_names`` : les noms acceptables (nom
+    sur le chèque, nom du contact). Un sigle (« SCAKA ») qui reprend les
+    initiales du nom complet est jugé approchant."""
+    got = normalize_name(read)
+    names = [n for n in expected_names or [] if normalize_name(n)]
+    if not got or not names:
+        return 'unread'
+    best = max(name_similarity(name, read) for name in names)
+    if best >= 0.8:
+        return 'match'
+    for name in names:
+        # Sigle d'un côté, nom développé de l'autre.
+        if any(len(w) >= 3 and w == _acronym(read) for w in normalize_name(name)) or \
+                any(len(w) >= 3 and w == _acronym(name) for w in got):
+            return 'near'
+    if best >= 0.5:
+        return 'near'
+    return 'mismatch'
+
+
+def is_drawer_stamp(holder_name, drawer_names=DRAWER_NAMES):
+    """Le cachet lu est celui de l'émetteur du chèque (ICP) ?"""
+    if not normalize_name(holder_name):
+        return False
+    return any(name_similarity(name, holder_name) >= 0.8 for name in drawer_names if name)
+
+
+def stamp_state(result, drawer_names=DRAWER_NAMES):
+    """État du cachet du fournisseur : 'applied' (apposé à l'encre sur la
+    feuille, seul valable), 'unclear' (douteux), 'copied' (reproduit par la
+    photocopie), 'drawer' (le seul cachet lu est celui d'ICP), 'none'.
+    Une lecture sans ``supplier_stamp`` (antérieure à ce champ) vaut 'none'."""
+    stamp = (result or {}).get('supplier_stamp') or {}
+    if not stamp.get('present'):
+        return 'none'
+    if is_drawer_stamp(stamp.get('holder_name'), drawer_names):
+        return 'drawer'
+    return {'applied_on_sheet': 'applied', 'reproduced_by_copy': 'copied',
+            'unclear': 'unclear'}.get(stamp.get('ink'), 'unclear')
+
+
+def stamp_check(result, expected_names, drawer_names=DRAWER_NAMES):
+    """Ce que la décharge dit du cachet du fournisseur, confronté au
+    bénéficiaire : dict ``state`` (voir ``stamp_state``), ``name``,
+    ``details``, ``legibility``, ``name_result`` ('match' | 'near' |
+    'mismatch' | 'unread'), ``proves`` (cachet apposé au nom du
+    bénéficiaire : il tient lieu de pièce d'identité)."""
+    stamp = (result or {}).get('supplier_stamp') or {}
+    state = stamp_state(result, drawer_names)
+    seen = state in ('applied', 'unclear', 'copied')
+    name = (stamp.get('holder_name') or '').strip() if seen else ''
+    name_result = holder_name_result(expected_names, name) if seen else 'unread'
+    return {
+        'state': state,
+        'name': name,
+        'details': (stamp.get('details') or '').strip() if seen else '',
+        'legibility': (stamp.get('legibility') or '') if seen else '',
+        'name_result': name_result,
+        'proves': state == 'applied' and name_result in ('match', 'near'),
+    }
 
 
 #: Mots qui désignent le type de pièce, pas son numéro.
@@ -762,9 +909,10 @@ def compare(result, expected):
         state = signature_state(result)[0]
     outcome['signature_state'] = state
     outcome['signature'] = state == 'handwritten'
-    # Une photocopie portant une signature (même douteuse) est une décharge
-    # à examiner, pas « un chèque seul ».
-    signed = state in ('handwritten', 'unclear')
+    # Une photocopie portant une signature ou un cachet (même douteux) est
+    # une décharge à examiner, pas « un chèque seul ».
+    signed = state in ('handwritten', 'unclear') or \
+        stamp_state(result) in ('applied', 'unclear')
     kind = result.get('document_kind')
     poor = result.get('overall_legibility') == 'poor'
 
@@ -850,15 +998,16 @@ def compare(result, expected):
             outcome['verdict'] = 'uncertain'
         if state == 'unclear':
             reasons.append("Une signature est visible, mais rien ne montre qu'elle a "
-                           "été ajoutée à la main par le bénéficiaire : vérifiez la photo.")
+                           "été ajoutée à la main lors de la remise : vérifiez la photo.")
         elif state == 'copied':
             reasons.append("La signature vue fait partie de la photocopie : elle n'a "
                            "pas été ajoutée à la main lors de la remise.")
         elif result.get('drawer_signature_seen'):
             reasons.append("Seule la signature du tireur (sur le chèque) a été vue : "
-                           "le bénéficiaire n'a pas signé la photocopie.")
+                           "la personne qui a reçu le chèque n'a pas signé la photocopie.")
         else:
-            reasons.append("Aucune signature du bénéficiaire n'a été vue sur la décharge.")
+            reasons.append("Aucune signature de la personne qui a reçu le chèque n'a été "
+                           "vue sur la décharge.")
     if not copy.get('is_photocopy', True):
         if outcome['verdict'] == 'match':
             outcome['verdict'] = 'uncertain'

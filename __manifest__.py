@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.11.0',
+    'version': '17.0.4.12.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -97,11 +97,20 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
 * **Mise à jour de l'application** : la dernière version publiée dans le
   catalogue « Applications mobiles » (s'il est installé) est proposée par une
   banderole ; téléchargement, contrôle de l'empreinte, puis installeur Android.
-* **Pièce d'identité exigée à chaque remise** : la décharge porte la
-  photocopie du chèque ET celle de la pièce d'identité du fournisseur. Le
-  numéro saisi par la secrétaire est confronté à celui que l'IA lit sur la
-  photocopie de la pièce (nom et date d'expiration affichés) ; pièce
-  absente, illisible ou différente : la remise doit être justifiée et le
+* **Cachet du fournisseur, à défaut pièce d'identité** : la décharge est
+  la photocopie du chèque, portant le CACHET du fournisseur et la
+  signature de la personne venue le retirer (son coursier le plus
+  souvent). Sans cachet, la photocopie de la pièce d'identité du coursier
+  y figure et son numéro est exigé. L'IA lit le cachet (nom, mentions) et
+  le confronte au bénéficiaire ; le cachet d'ICP reproduit avec le chèque
+  ne compte jamais. La secrétaire dit si le cachet y est (case
+  préremplie) ; cachet annoncé mais non vu, photocopié ou au nom d'un
+  autre : justification, Responsable averti. Par destination, la pièce
+  peut être exigée à chaque remise, même avec le cachet.
+* **Pièce d'identité contrôlée** : quand elle est exigée, le numéro saisi
+  par la secrétaire est confronté à celui que l'IA lit sur la photocopie
+  de la pièce (nom et date d'expiration affichés) ; pièce absente,
+  illisible ou différente : la remise doit être justifiée et le
   Responsable du secrétariat en est averti. La signature imprimée sur la
   pièce, reproduite par la photocopie, ne compte pas comme signature.
 * **Identité lue sur la décharge** : la secrétaire joint (ou photographie)

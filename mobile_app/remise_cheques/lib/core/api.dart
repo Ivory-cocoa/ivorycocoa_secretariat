@@ -218,12 +218,20 @@ class ApiClient {
     List<int> deliveryIds, {
     String idNumber = '',
     bool? stamp,
+    String name = '',
+    String phone = '',
+    int? courierId,
   }) async {
     final data = await get('/discharge-checks/$id', {
       'delivery_ids': deliveryIds.join(','),
       if (idNumber.isNotEmpty) 'recipient_id_number': idNumber,
       // Cachet du fournisseur annoncé : confronté à la lecture.
       if (stamp != null) 'supplier_stamp': stamp ? '1' : '0',
+      // La personne : une destination peut n'accepter un cachet à un
+      // autre nom qu'avec un coursier confirmé.
+      if (name.isNotEmpty) 'recipient_name': name,
+      if (phone.isNotEmpty) 'recipient_phone': phone,
+      if (courierId != null) 'courier_id': '$courierId',
     });
     return DischargeCheck.fromJson(data as Map<String, dynamic>);
   }

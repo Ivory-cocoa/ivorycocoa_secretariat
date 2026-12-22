@@ -255,9 +255,17 @@ class SecretariatCourier(models.Model):
 
     @api.model
     def _record_visit(self, partner, name, phone, id_number, id_kind, stamp, delivered_date,
-                  expected_names=None, courier_id=None, history=False):
+                  expected_names=None, courier_id=None, history=False,
+                  stamp_confirms=None):
         """Enregistre le passage de cette personne pour ce fournisseur et
-        rend ``(coursier, vigilance)``. Écarté → UserError."""
+        rend ``(coursier, vigilance)``. Écarté → UserError.
+
+        ``stamp_confirms`` : le cachet confirme-t-il le coursier ? Par défaut
+        oui s'il y a un cachet ; non pour un cachet à un autre nom que le
+        fournisseur (accepté par le réglage de la destination, il ne prouve
+        pas que CE fournisseur a envoyé cette personne)."""
+        if stamp_confirms is None:
+            stamp_confirms = stamp
         supplier = self._supplier(partner)
         name = (name or '').strip()
         if not supplier or not name:
@@ -295,7 +303,7 @@ class SecretariatCourier(models.Model):
             if values:
                 courier.write(values)
         if courier.state == 'to_confirm':
-            how = 'history' if history else 'stamp' if stamp else \
+            how = 'history' if history else 'stamp' if stamp_confirms else \
                 'supplier' if status['supplier_self'] else False
             if how:
                 courier.write({'state': 'confirmed', 'confirmed_how': how})

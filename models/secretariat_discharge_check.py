@@ -423,12 +423,19 @@ class SecretariatDischargeCheck(models.Model):
             result = {}
         return result if isinstance(result, dict) else {}
 
-    def _stamp_read(self, deliveries=None):
+    def _stamp_read(self, deliveries=None, courier=None):
         """Cachet du fournisseur lu sur la décharge, confronté au
         bénéficiaire de chacun des ``deliveries`` (par défaut, le chèque
         photographié) : dict de ``discharge_reader.stamp_check`` (le moins
         bon des chèques ; ``proves`` seulement s'il vaut pour tous) plus
-        ``seen``, ``state_label`` et ``expected`` (le nom attendu)."""
+        ``seen``, ``state_label`` et ``expected`` (le nom attendu).
+
+        Cachet à un autre nom que le bénéficiaire, accepté par le réglage
+        de la destination : ``name_waived``. Si la destination exige alors
+        un coursier confirmé, ``courier`` (dict ``name``, ``phone``,
+        ``id_number``, ``courier_id`` ; ``None`` : pas encore saisi) est
+        consulté : ``courier_needed`` (accepté sous réserve du coursier),
+        ``courier_unconfirmed`` (refusé : coursier pas confirmé)."""
         self.ensure_one()
         deliveries = deliveries or self.delivery_id
         result = self._result()
@@ -449,9 +456,25 @@ class SecretariatDischargeCheck(models.Model):
                        'legibility': (self.stamp_legibility or '') if seen else '',
                        'name_result': name_result,
                        'proves': state == 'applied' and name_result in ('match', 'near')}
+            # Destination qui accepte un cachet à un autre nom : un cachet
+            # apposé suffit (le cachet d'ICP et la photocopie, jamais),
+            # avec un coursier confirmé si elle l'exige.
+            one.update(name_waived=False, courier_needed=False, courier_unconfirmed=False)
+            rule = one['state'] == 'applied' and one['name_result'] == 'mismatch' \
+                and delivery._stamp_any_rule()
+            if rule == 'confirmed':
+                confirmed = delivery._courier_confirmed(courier)
+                one['courier_needed'] = confirmed is None
+                one['courier_unconfirmed'] = confirmed is False
+                rule = rule if confirmed is not False else False
+            if rule:
+                one.update(name_waived=True, proves=True)
             readings.append((delivery, one))
         delivery, worst = max(readings, key=lambda item: (
             not item[1]['proves'], order.index(item[1]['name_result'])))
+        # ``name_waived`` (nom différent accepté par le réglage) est celui
+        # du chèque le moins bien couvert : un chèque d'une destination
+        # stricte n'est jamais couvert par le réglage d'une autre.
         reading = dict(worst)
         reading.update({
             'proves': all(one['proves'] for _d, one in readings),
@@ -486,13 +509,13 @@ class SecretariatDischargeCheck(models.Model):
                         read=read, typed=(id_number or '').strip())
         return {'result': result, 'read': read, 'message': message}
 
-    def _stamp_message(self, deliveries, stamp):
+    def _stamp_message(self, deliveries, stamp, courier=None):
         """Le cachet annoncé par la secrétaire (``stamp`` vrai) confronté à
         la lecture : message à justifier, ou ''. Un cachet douteux ou au nom
         illisible n'est pas signalé : la secrétaire l'a vu et l'a coché."""
         if not stamp:
             return ''
-        read = self._stamp_read(deliveries)
+        read = self._stamp_read(deliveries, courier)
         if read['state'] == 'none':
             return _("Vous indiquez que la décharge porte le cachet du fournisseur, "
                      "mais aucun cachet n'y a été vu.")
@@ -502,24 +525,31 @@ class SecretariatDischargeCheck(models.Model):
         if read['state'] == 'copied':
             return _("Le cachet vu fait partie de la photocopie : il n'a pas été "
                      "apposé sur la décharge lors de la remise.")
-        if read['name_result'] == 'mismatch':
-            return _("Le cachet porte « %(read)s », pas le nom du bénéficiaire "
-                     "(%(expected)s).", read=read['name'], expected=read['expected'])
+        if read['name_result'] == 'mismatch' and not read.get('name_waived'):
+            message = _("Le cachet porte « %(read)s », pas le nom du bénéficiaire "
+                        "(%(expected)s).", read=read['name'], expected=read['expected'])
+            if read.get('courier_unconfirmed'):
+                message += " " + _(
+                    "La destination n'accepte un cachet à un autre nom qu'avec un "
+                    "coursier confirmé de ce fournisseur, et cette personne ne l'est "
+                    "pas encore : saisissez sa pièce d'identité (répondez « Non » "
+                    "au cachet), ou justifiez.")
+            return message
         return ''
 
-    def _proof(self, deliveries, id_number=None, stamp=None):
+    def _proof(self, deliveries, id_number=None, stamp=None, courier=None):
         """Messages à justifier sur la preuve de la personne : cachet du
         fournisseur, sinon pièce d'identité. ``None`` = pas encore saisi
         (rien n'est confronté)."""
         messages = []
         if stamp is not None:
-            messages.append(self._stamp_message(deliveries, stamp))
+            messages.append(self._stamp_message(deliveries, stamp, courier))
         if id_number is not None:
             required = deliveries._id_required(bool(stamp))
             messages.append(self._identity(id_number, required=required)['message'])
         return [m for m in messages if m]
 
-    def _decision(self, deliveries, user=None, id_number=None, stamp=None):
+    def _decision(self, deliveries, user=None, id_number=None, stamp=None, courier=None):
         """Ce que la règle permet pour confirmer ``deliveries`` avec ce
         contrôle : dict ``action`` ('confirm' | 'reason' | 'retake' |
         'blocked' | 'skip'), ``verdict``, ``message``.
@@ -528,12 +558,13 @@ class SecretariatDischargeCheck(models.Model):
         fournisseur ; ``id_number`` : pièce d'identité saisie. Un écart
         (voir ``_proof``) laisse la remise possible mais exige une
         justification (la lecture peut se tromper). ``None`` = pas encore
-        saisi, pas confronté."""
+        saisi, pas confronté. ``courier`` : la personne qui retire le chèque
+        (voir ``_stamp_read``)."""
         decision = self._base_decision(deliveries, user=user)
         if (id_number is None and stamp is None) or decision['verdict'] == 'unavailable' \
                 or decision['action'] not in ('confirm', 'reason'):
             return decision
-        messages = self._proof(deliveries, id_number=id_number, stamp=stamp)
+        messages = self._proof(deliveries, id_number=id_number, stamp=stamp, courier=courier)
         if messages:
             decision = dict(decision, action='reason', message="\n".join(
                 filter(None, [decision['message']] + messages)))
@@ -596,8 +627,10 @@ class SecretariatDischargeCheck(models.Model):
                 "La photo date de plus de 12 heures : reprenez-la pour confirmer."))
         stamp = bool(supplier_stamp)
         deliveries._check_recipient_id_number(recipient_id_number, stamp=stamp)
+        courier = {'name': recipient_name, 'phone': recipient_phone,
+                   'id_number': recipient_id_number, 'courier_id': courier_id}
         decision = self._decision(deliveries, id_number=recipient_id_number or '',
-                                  stamp=stamp)
+                                  stamp=stamp, courier=courier)
         action = decision['action']
         if action == 'retake':
             raise UserError(_("Photo à reprendre : %s", decision['message']))
@@ -617,13 +650,14 @@ class SecretariatDischargeCheck(models.Model):
         identity = self._identity_for_delivery(
             recipient_id_number or '', recipient_id_kind, delivered_date) \
             if read and recipient_id_number else None
-        stamp_read = self._stamp_read(deliveries) if read and stamp else {}
+        stamp_read = self._stamp_read(deliveries, courier) if read and stamp else {}
         deliveries._confirm_delivery(
             delivered_date, recipient_name, recipient_id_number,
             recipient_phone, uploads, note=note, identity=identity,
             supplier_stamp=stamp,
             stamp_name=stamp_read.get('name') if stamp_read.get('seen') else False,
-            courier_id=courier_id)
+            courier_id=courier_id,
+            stamp_name_waived=bool(stamp_read.get('name_waived')))
         state = {'confirm': 'ok', 'reason': 'review', 'skip': 'none'}[action]
         if action == 'confirm' and decision['verdict'] == 'unavailable':
             state = 'pending'
@@ -634,16 +668,18 @@ class SecretariatDischargeCheck(models.Model):
     # ------------------------------------------------------------------
     # Pour l'application et l'assistant
     # ------------------------------------------------------------------
-    def _to_api(self, chosen=None, id_number=None, stamp=None):
+    def _to_api(self, chosen=None, id_number=None, stamp=None, courier=None):
         """``stamp`` / ``id_number`` : cachet annoncé et pièce saisie par la
-        secrétaire, confrontés à la lecture (``None`` : pas encore saisis)."""
+        secrétaire, confrontés à la lecture (``None`` : pas encore saisis) ;
+        ``courier`` : la personne qui le retire (voir ``_stamp_read``)."""
         self.ensure_one()
         chosen = chosen or self.delivery_id
-        decision = self._decision(chosen, id_number=id_number, stamp=stamp) if chosen else {}
+        decision = self._decision(chosen, id_number=id_number, stamp=stamp,
+                                  courier=courier) if chosen else {}
         identity = self._identity(
             id_number, required=chosen._id_required(bool(stamp))) \
             if id_number is not None else {}
-        stamp_read = self._stamp_read(chosen)
+        stamp_read = self._stamp_read(chosen, courier)
         return {
             'id': self.id,
             'verdict': self.verdict,

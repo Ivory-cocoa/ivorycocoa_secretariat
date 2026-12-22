@@ -226,6 +226,11 @@ class SecretariatChequeDesk(models.AbstractModel):
             # Avec le cachet du fournisseur, la pièce d'identité n'est
             # exigée que si une destination la veut à chaque remise.
             'id_required_with_stamp': deliveries._id_required(True),
+            # Tout cachet apposé suffit, quel que soit son nom (avec un
+            # coursier confirmé si la destination l'exige).
+            'stamp_any_name': deliveries._stamp_any_name(),
+            'stamp_any_needs_courier': any(
+                d._stamp_any_rule() == 'confirmed' for d in deliveries),
         }
 
     @api.model
@@ -295,8 +300,8 @@ class SecretariatChequeDesk(models.AbstractModel):
         return decoded
 
     @api.model
-    def _check_payload(self, check, deliveries, id_number=None, stamp=None):
-        data = check._to_api(deliveries, id_number, stamp)
+    def _check_payload(self, check, deliveries, id_number=None, stamp=None, courier=None):
+        data = check._to_api(deliveries, id_number, stamp, courier)
         verdicts = dict(VERDICT_SELECTION)
         criteria = dict(CRITERION_SELECTION)
         by_id = {line.delivery_id.id: line for line in check.line_ids}
@@ -364,15 +369,19 @@ class SecretariatChequeDesk(models.AbstractModel):
         return self._check_payload(check, deliveries, id_number)
 
     @api.model
-    def desk_check_decision(self, check_id, delivery_ids, id_number=None, stamp=None):
+    def desk_check_decision(self, check_id, delivery_ids, id_number=None, stamp=None,
+                            name=None, phone=None, courier_id=None):
         """Décision recalculée quand la secrétaire ajoute un chèque reconnu
         sur la même décharge, ou valide « qui le reçoit » (cachet du
-        fournisseur annoncé, pièce d'identité saisie)."""
+        fournisseur annoncé, pièce d'identité saisie, personne : nom,
+        téléphone, coursier choisi)."""
         self._check_desk_access()
         check = self._own_check(check_id)
         deliveries = self._deliveries(delivery_ids)
+        courier = {'name': name, 'phone': phone, 'id_number': id_number,
+                   'courier_id': courier_id} if (name or courier_id) else None
         return self._check_payload(check, deliveries, id_number,
-                                   None if stamp is None else bool(stamp))
+                                   None if stamp is None else bool(stamp), courier)
 
     @api.model
     def _own_check(self, check_id):

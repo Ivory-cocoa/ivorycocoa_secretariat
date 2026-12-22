@@ -508,11 +508,21 @@ class SecretariatMobileApi(http.Controller):
     @_route('/discharge-checks/<int:check_id>', ['GET'])
     @endpoint()
     def get_check(self, check_id, user=None, delivery_ids='', recipient_id_number=None,
-                  supplier_stamp=None, **kw):
+                  supplier_stamp=None, recipient_name=None, recipient_phone=None,
+                  courier_id=None, **kw):
         check = self._check(check_id, user)
         chosen = request.env['secretariat.cheque.delivery'].browse(_ids(delivery_ids)).exists()
+        # La personne (app 1.3.2+) : pour une destination qui n'accepte un
+        # cachet à un autre nom qu'avec un coursier confirmé.
+        try:
+            courier_id = int(courier_id) if courier_id else None
+        except (TypeError, ValueError):
+            courier_id = None
+        courier = {'name': recipient_name, 'phone': recipient_phone,
+                   'id_number': recipient_id_number, 'courier_id': courier_id} \
+            if ((recipient_name or '').strip() or courier_id) else None
         return ok(check._to_api(chosen or check.delivery_id, recipient_id_number,
-                                _stamp_flag(supplier_stamp)))
+                                _stamp_flag(supplier_stamp), courier))
 
     @_route('/deliveries/confirm', ['POST'])
     @endpoint()

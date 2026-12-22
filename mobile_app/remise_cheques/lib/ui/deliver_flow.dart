@@ -195,6 +195,9 @@ class _DeliverFlowState extends State<DeliverFlow> {
           draft.deliveryIds,
           idNumber: draft.recipient.idNumber,
           stamp: draft.recipient.stamp,
+          name: draft.recipient.name,
+          phone: draft.recipient.phone,
+          courierId: draft.recipient.courierId,
         );
         setState(() {
           _check = check;
@@ -359,9 +362,15 @@ class _DeliverFlowState extends State<DeliverFlow> {
     final check = _check;
     if (check == null) return;
     try {
-      final updated = await AppScope.of(
-        context,
-      ).api.check(check.id, _ids, idNumber: _recipient.idNumber, stamp: _stamp);
+      final updated = await AppScope.of(context).api.check(
+        check.id,
+        _ids,
+        idNumber: _recipient.idNumber,
+        stamp: _stamp,
+        name: _recipient.name,
+        phone: _recipient.phone,
+        courierId: _recipient.courierId,
+      );
       if (mounted) setState(() => _check = updated);
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -382,6 +391,9 @@ class _DeliverFlowState extends State<DeliverFlow> {
         _ids,
         idNumber: _recipient.idNumber,
         stamp: _stamp,
+        name: _recipient.name,
+        phone: _recipient.phone,
+        courierId: _recipient.courierId,
       );
       if (!mounted) return;
       setState(() => _check = check);
@@ -621,6 +633,11 @@ class _DeliverFlowState extends State<DeliverFlow> {
               : _idRequired
               ? 'Pour cette destination, la pièce d’identité est exigée même '
                     'avec le cachet.'
+              : _d.stampAnyName
+              ? 'Le cachet tient lieu de pièce d’identité, même s’il porte un '
+                    'autre nom${_d.stampAnyNeedsCourier ? ' (avec un coursier '
+                              'confirmé du fournisseur)' : ''} : vérifiez qu’il '
+                    'a été apposé sur la décharge.'
               : 'Le cachet tient lieu de pièce d’identité : vérifiez qu’il est '
                     'au nom de ${_d.beneficiary}.',
           style: TextStyle(color: context.colors.onSurfaceVariant),

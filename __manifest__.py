@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.12.0',
+    'version': '17.0.4.13.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -107,6 +107,21 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
   préremplie) ; cachet annoncé mais non vu, photocopié ou au nom d'un
   autre : justification, Responsable averti. Par destination, la pièce
   peut être exigée à chaque remise, même avec le cachet.
+* **Coursiers des fournisseurs** : le nom du coursier ne figure pas sur
+  la décharge ; la secrétaire le lui demande, ou le choisit parmi les
+  coursiers déjà venus pour ce fournisseur (guichet, assistant,
+  application). Chaque remise enrichit le registre (nom, téléphone,
+  pièce). Venu avec le cachet, le coursier est confirmé d'office ; un
+  coursier pas encore confirmé qui vient SANS cachet déclenche la
+  vigilance (secrétaire prévenue, activité « Coursier à confirmer » pour
+  les Responsables, qui confirment ou écartent). Un coursier écarté ne
+  reçoit pas le chèque, même sous un nom saisi autrement (même pièce ou
+  même téléphone). Les remises déjà faites alimentent le registre à la
+  mise à jour.
+* **Noms du cachet sur la fiche du fournisseur** : nom commercial, ancien
+  nom ou sigle très différent du nom d'Odoo, acceptés à la lecture du
+  cachet ; « Reconnaître ce cachet » (Responsable) l'ajoute depuis une
+  remise.
 * **Pièce d'identité contrôlée** : quand elle est exigée, le numéro saisi
   par la secrétaire est confronté à celui que l'IA lit sur la photocopie
   de la pièce (nom et date d'expiration affichés) ; pièce absente,
@@ -188,6 +203,7 @@ Profils et fonctionnalités
         'views/secretariat_config_settings_views.xml',
         'views/secretariat_cheque_destination_views.xml',
         'views/secretariat_cheque_delivery_views.xml',
+        'views/secretariat_courier_views.xml',
         'views/secretariat_cheque_dashboard_views.xml',
         'views/payment_request_check_views.xml',
         'views/secretariat_discharge_check_views.xml',

@@ -270,4 +270,61 @@ void main() {
     expect(d.idAlwaysRequired, isTrue);
     expect(Delivery.fromJson({'id': 2}).idPolicy, 'no_stamp');
   });
+
+  test('coursiers habituels du fournisseur et coursier choisi', () {
+    final d = Delivery.fromJson({
+      'id': 3,
+      'beneficiary': 'COOPERATIVE TEST',
+      'couriers': [
+        {
+          'id': 7,
+          'name': 'YAO Koffi',
+          'phone': '07 07 07 07 07',
+          'state': 'confirmed',
+          'count': 4,
+          'last_date': '2026-12-20',
+        },
+        {'id': 8, 'name': 'KONE Ali', 'state': 'to_confirm', 'phone': false},
+        {
+          'id': 9,
+          'name': 'DIALLO Issa',
+          'phone': '0505050505',
+          'state': 'blocked',
+          'blocked_message': 'Écarté.',
+        },
+      ],
+      'courier_vigilance': true,
+    });
+    expect(d.usualCouriers.map((c) => c.id), [7, 8]);
+    expect(d.blockedCouriers.single.blockedMessage, 'Écarté.');
+    expect(d.courierVigilance, isTrue);
+    final yao = d.usualCouriers.first;
+    expect(yao.confirmed, isTrue);
+    expect(yao.lastDate, DateTime(2026, 12, 20));
+    expect(yao.matches('koffi yao', ''), isTrue, reason: 'ordre des mots');
+    expect(
+      yao.matches('Autre', '+225 0707070707'),
+      isTrue,
+      reason: 'téléphone',
+    );
+    expect(yao.matches('YAO Kouamé', ''), isFalse);
+    expect(d.blockedCouriers.single.matches('X', '05 05 05 05 05'), isTrue);
+    expect(
+      Courier.nameKey('Éloi  N’GUESSAN'),
+      Courier.nameKey('nguessan eloi'),
+    );
+    expect(Delivery.fromJson({'id': 4}).couriers, isEmpty);
+
+    final info = RecipientInfo(
+      name: 'YAO Koffi',
+      idNumber: '',
+      phone: '0707070707',
+      date: DateTime(2026, 12, 22),
+      stamp: true,
+      courierId: 7,
+    );
+    final again = RecipientInfo.fromJson(info.toJson());
+    expect(again.courierId, 7);
+    expect(RecipientInfo.fromJson({'name': 'X'}).courierId, isNull);
+  });
 }

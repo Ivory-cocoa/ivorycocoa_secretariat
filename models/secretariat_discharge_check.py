@@ -580,7 +580,7 @@ class SecretariatDischargeCheck(models.Model):
     def _confirm(self, deliveries, delivered_date, recipient_name,
                  recipient_id_number=False, recipient_phone=False,
                  reason=False, note=False, recipient_id_kind=False,
-                 supplier_stamp=None):
+                 supplier_stamp=None, courier_id=None):
         """Confirme la remise de ``deliveries`` avec la décharge de ce
         contrôle, si la règle le permet. ``supplier_stamp`` : la décharge
         porte le cachet du fournisseur (dit par la secrétaire) ; ``None``
@@ -622,7 +622,8 @@ class SecretariatDischargeCheck(models.Model):
             delivered_date, recipient_name, recipient_id_number,
             recipient_phone, uploads, note=note, identity=identity,
             supplier_stamp=stamp,
-            stamp_name=stamp_read.get('name') if stamp_read.get('seen') else False)
+            stamp_name=stamp_read.get('name') if stamp_read.get('seen') else False,
+            courier_id=courier_id)
         state = {'confirm': 'ok', 'reason': 'review', 'skip': 'none'}[action]
         if action == 'confirm' and decision['verdict'] == 'unavailable':
             state = 'pending'

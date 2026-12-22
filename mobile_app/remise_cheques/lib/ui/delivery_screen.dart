@@ -159,6 +159,12 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
                             'Cachet du fournisseur',
                             d.dischargeStamp ? 'Oui' : '',
                           ),
+                          InfoRow(
+                            'Coursier',
+                            d.courierVigilance
+                                ? 'À confirmer (venu sans cachet)'
+                                : '',
+                          ),
                           InfoRow('Pièce d’identité', d.recipientIdNumber),
                           InfoRow('Téléphone', d.recipientPhone),
                           InfoRow('Par', d.deliveredBy),

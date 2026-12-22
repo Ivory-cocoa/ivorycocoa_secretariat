@@ -193,6 +193,8 @@ class SecretariatChequeDesk(models.AbstractModel):
             siblings = siblings.filtered(lambda d: d.id in asked)
         return {
             'delivery': self._item(delivery),
+            # Coursiers habituels du fournisseur (et ceux qui sont écartés).
+            'couriers': self.env['secretariat.courier']._for_deliveries(delivery),
             'siblings': [self._item(d) for d in siblings],
             'proposes_siblings': proposes,
             'ai_active': bool(Check._ai_active(delivery)),
@@ -225,6 +227,31 @@ class SecretariatChequeDesk(models.AbstractModel):
             # exigée que si une destination la veut à chaque remise.
             'id_required_with_stamp': deliveries._id_required(True),
         }
+
+    @api.model
+    def desk_courier_status(self, delivery_ids, name='', phone='', id_number='',
+                            stamp=False, courier_id=None):
+        """Ce que le registre des coursiers dit de la personne saisie, avant
+        la confirmation : écartée (la remise sera refusée), à confirmer et
+        sans cachet (vigilance), ou connue."""
+        self._check_desk_access()
+        deliveries = self._deliveries(delivery_ids)
+        Courier = self.env['secretariat.courier']
+        status = {'blocked': False, 'vigilance': False, 'known': False, 'message': '',
+                  'couriers': Courier._for_deliveries(deliveries)}
+        messages = []
+        for supplier, group in deliveries._by_supplier().items():
+            one = Courier._status(
+                supplier, name, phone, id_number, bool(stamp),
+                expected_names=[n for d in group for n in d._stamp_expected_names()],
+                courier_id=int(courier_id) if courier_id else None)
+            status['blocked'] = status['blocked'] or one['blocked']
+            status['vigilance'] = status['vigilance'] or one['vigilance']
+            status['known'] = status['known'] or one['known']
+            if one['message']:
+                messages.append(one['message'])
+        status['message'] = "\n".join(dict.fromkeys(messages))
+        return status
 
     @api.model
     def desk_acknowledge(self, delivery_ids):
@@ -364,6 +391,7 @@ class SecretariatChequeDesk(models.AbstractModel):
         """Confirme la remise. ``values`` : ``delivery_ids``, ``delivered_date``,
         ``recipient_name``, ``recipient_id_number``, ``recipient_phone``,
         ``supplier_stamp`` (la décharge porte le cachet du fournisseur),
+        ``courier_id`` (coursier choisi parmi les coursiers habituels),
         ``note``, puis soit ``check_id`` (décharge contrôlée par l'IA, avec
         ``reason`` si la règle l'exige), soit ``files`` (contrôle inactif)."""
         self._check_desk_access()
@@ -379,6 +407,8 @@ class SecretariatChequeDesk(models.AbstractModel):
         id_kind = (values.get('recipient_id_kind') or '').strip() or False
         phone = (values.get('recipient_phone') or '').strip() or False
         stamp = bool(values.get('supplier_stamp'))
+        courier_id = values.get('courier_id')
+        courier_id = int(courier_id) if str(courier_id or '').isdigit() else None
         note = (values.get('note') or '').strip() or False
         Check = self.env['secretariat.cheque.discharge.check']
         result = {'state': 'none', 'verdict': False}
@@ -388,7 +418,7 @@ class SecretariatChequeDesk(models.AbstractModel):
                 deliveries, delivered_date, recipient_name,
                 recipient_id_number=id_number, recipient_phone=phone,
                 reason=values.get('reason') or False, note=note,
-                recipient_id_kind=id_kind, supplier_stamp=stamp)
+                recipient_id_kind=id_kind, supplier_stamp=stamp, courier_id=courier_id)
         else:
             uploads = [(name, base64.b64encode(raw), mimetype)
                        for name, raw, mimetype in self._decode_files(values.get('files'))]
@@ -398,7 +428,8 @@ class SecretariatChequeDesk(models.AbstractModel):
                 raise UserError(_("Faites d'abord contrôler la décharge (étape « Contrôle »)."))
             deliveries._confirm_delivery(
                 delivered_date, recipient_name, id_number, phone, uploads, note=note,
-                identity={'kind': id_kind, 'source': 'manual'}, supplier_stamp=stamp)
+                identity={'kind': id_kind, 'source': 'manual'}, supplier_stamp=stamp,
+                courier_id=courier_id)
         deliveries.invalidate_recordset()
         return {
             **result,

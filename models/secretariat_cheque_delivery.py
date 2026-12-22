@@ -41,7 +41,7 @@ PROTECTED_FIELDS = {
     'delivery_recorded_on', 'recipient_name', 'recipient_id_number',
     'recipient_id_kind', 'recipient_id_expiry', 'recipient_id_source',
     'recipient_phone', 'discharge_attachment_ids', 'reset_count',
-    'discharge_stamp', 'discharge_stamp_name',
+    'discharge_stamp', 'discharge_stamp_name', 'courier_id', 'courier_vigilance',
     'anomaly_notified', 'discharge_check_id', 'discharge_ai_state',
     'discharge_ai_reason', 'discharge_ai_retries', 'discharge_reviewed_by_id',
     'discharge_reviewed_on', 'confirm_channel',
@@ -207,6 +207,19 @@ class SecretariatChequeDelivery(models.Model):
              "chaque remise.")
     discharge_stamp_name = fields.Char(
         string="Nom lu sur le cachet", readonly=True, copy=False)
+    stamp_name_unknown = fields.Boolean(
+        string="Cachet à un nom inconnu", compute='_compute_stamp_name_unknown',
+        help="Le nom lu sur le cachet n'est ni celui du fournisseur, ni un des "
+             "noms de cachet de sa fiche : le Responsable peut l'y ajouter.")
+    courier_id = fields.Many2one(
+        'secretariat.courier', string="Coursier", readonly=True, copy=False,
+        index=True, ondelete='set null',
+        help="La personne qui a retiré le chèque, dans le registre des "
+             "coursiers du fournisseur.")
+    courier_vigilance = fields.Boolean(
+        string="Coursier à confirmer", readonly=True, copy=False, index=True,
+        help="Coursier pas encore confirmé (premier passage, par exemple), venu "
+             "sans le cachet du fournisseur : le Responsable a été averti.")
     recipient_id_number = fields.Char(
         string="Pièce d'identité", readonly=True,
         help="Numéro de la pièce d'identité de la personne qui a retiré le "
@@ -596,8 +609,38 @@ class SecretariatChequeDelivery(models.Model):
         self.ensure_one()
         partner = self.sudo().partner_id
         names = [self.beneficiary, partner.name, partner.commercial_company_name,
-                 partner.parent_id.name]
+                 partner.parent_id.name,
+                 *partner._secretariat_stamp_names(),
+                 *partner.commercial_partner_id._secretariat_stamp_names()]
         return [n for n in dict.fromkeys(filter(None, names))]
+
+    @api.depends('discharge_stamp_name', 'partner_id', 'beneficiary')
+    def _compute_stamp_name_unknown(self):
+        from .discharge_reader import holder_name_result
+        for delivery in self:
+            delivery.stamp_name_unknown = bool(
+                delivery.discharge_stamp_name and delivery.partner_id
+                and holder_name_result(delivery._stamp_expected_names(),
+                                       delivery.discharge_stamp_name) == 'mismatch')
+
+    def action_learn_stamp_name(self):
+        """Le Responsable a vérifié : ce cachet est bien celui du
+        fournisseur. Son nom rejoint la fiche du fournisseur et les
+        prochaines décharges le reconnaîtront."""
+        if not self.env.user.has_group(MANAGER_GROUP):
+            raise AccessError(_("Seul le Responsable du secrétariat ajoute un nom "
+                                "de cachet à un fournisseur."))
+        for delivery in self:
+            if not (delivery.discharge_stamp_name and delivery.partner_id):
+                raise UserError(_("Aucun nom de cachet à retenir sur %s.", delivery.name))
+            supplier = delivery.sudo().partner_id.commercial_partner_id
+            supplier._secretariat_add_stamp_name(delivery.discharge_stamp_name)
+            delivery.message_post(
+                body=_("Cachet « %(stamp)s » reconnu comme celui de %(supplier)s par %(user)s.",
+                       stamp=delivery.discharge_stamp_name, supplier=supplier.name,
+                       user=self.env.user.name),
+                subtype_xmlid='mail.mt_note')
+        return self._notify_done(_("Nom de cachet ajouté à la fiche du fournisseur."))
 
     def _drawer_names(self):
         """L'émetteur des chèques : son cachet ne vaut jamais celui du
@@ -627,14 +670,15 @@ class SecretariatChequeDelivery(models.Model):
 
     def _confirm_delivery(self, delivered_date, recipient_name, recipient_id_number,
                           recipient_phone, uploads, note=False, identity=None,
-                          supplier_stamp=False, stamp_name=False):
+                          supplier_stamp=False, stamp_name=False, courier_id=None):
         """Marque ``self`` comme remis.
 
         ``identity`` : ce que le contrôle de la décharge sait de la pièce
         d'identité (voir ``_clean_identity``). ``supplier_stamp`` : la
         décharge porte le cachet du fournisseur (la pièce n'est alors exigée
         que si la destination le veut) ; ``stamp_name`` : nom lu sur le
-        cachet.
+        cachet. ``courier_id`` : coursier choisi dans la liste des coursiers
+        habituels (rapproché par le nom, le téléphone et la pièce sinon).
 
         ``uploads`` : liste de ``(nom, données base64, type MIME)``. Chaque
         fiche reçoit SA copie de la décharge (le fichier lui-même n'est stocké
@@ -678,6 +722,18 @@ class SecretariatChequeDelivery(models.Model):
                 "joignez son scan ou sa photo.",
                 ", ".join(required.mapped('destination_id.name'))))
 
+        # Registre des coursiers : un coursier écarté par le Responsable ne
+        # reçoit pas le chèque (refus AVANT toute écriture).
+        couriers = {}
+        Courier = self.env['secretariat.courier']
+        id_kind = self._clean_identity(identity, recipient_id_number)['recipient_id_kind']
+        for supplier, group in self._by_supplier().items():
+            couriers[supplier] = Courier._record_visit(
+                supplier, recipient_name, recipient_phone, recipient_id_number, id_kind,
+                supplier_stamp, delivered_date,
+                expected_names=[n for d in group for n in d._stamp_expected_names()],
+                courier_id=courier_id)
+
         identity_values = self._clean_identity(identity, recipient_id_number)
         if not (recipient_id_number or '').strip():
             identity_values = dict.fromkeys(identity_values, False)
@@ -698,7 +754,11 @@ class SecretariatChequeDelivery(models.Model):
                     'res_id': delivery.id,
                     'description': _("Décharge signée — %s", delivery.name),
                 })
+            courier, vigilance = couriers.get(
+                delivery.sudo().partner_id.commercial_partner_id, (Courier, False))
             delivery.write({
+                'courier_id': courier.id or False,
+                'courier_vigilance': vigilance,
                 'state': 'delivered',
                 'delivered_date': delivered_date,
                 'delivered_by_id': self.env.user.id,
@@ -731,12 +791,30 @@ class SecretariatChequeDelivery(models.Model):
             if expiry and expiry < delivered_date:
                 body += " " + _("Pièce d'identité expirée depuis le %s.",
                                 format_date(self.env, expiry))
+            if vigilance:
+                body += " " + _("Coursier pas encore confirmé, venu sans le cachet du "
+                                "fournisseur : le Responsable du secrétariat est averti.")
             delivery.message_post(
                 body=body, attachment_ids=attachments.ids,
                 subtype_xmlid='mail.mt_note')
             delivery._post_on_payment_request(body, attachments)
             delivery._clear_alert_activities()
+        for supplier, (courier, vigilance) in couriers.items():
+            if courier and vigilance:
+                courier._ask_confirmation(trusted.filtered(
+                    lambda d: d.sudo().partner_id.commercial_partner_id == supplier))
         return True
+
+    def _by_supplier(self):
+        """Chèques groupés par fournisseur (sa société) ; ceux sans
+        fournisseur sont laissés de côté (pas de registre des coursiers)."""
+        groups = {}
+        for delivery in self:
+            supplier = delivery.sudo().partner_id.commercial_partner_id
+            if supplier:
+                groups.setdefault(supplier, self.browse())
+                groups[supplier] |= delivery
+        return groups
 
     def _to_api(self):
         """Le chèque tel que le voient l'application mobile et le guichet."""
@@ -778,6 +856,9 @@ class SecretariatChequeDelivery(models.Model):
             'recipient_name': delivery.recipient_name or '',
             'discharge_stamp': delivery.discharge_stamp,
             'discharge_stamp_name': delivery.discharge_stamp_name or '',
+            'courier_id': delivery.courier_id.id or None,
+            'courier_state': delivery.sudo().courier_id.state or '',
+            'courier_vigilance': delivery.courier_vigilance,
             # Pièce d'identité exigée même avec le cachet du fournisseur ?
             'id_policy': delivery.destination_id.sudo().discharge_id_policy or 'no_stamp',
             'recipient_id_number': delivery.recipient_id_number or '',
@@ -860,6 +941,8 @@ class SecretariatChequeDelivery(models.Model):
             'recipient_name': False,
             'discharge_stamp': False,
             'discharge_stamp_name': False,
+            'courier_id': False,
+            'courier_vigilance': False,
             'recipient_id_number': False,
             'recipient_id_kind': False,
             'recipient_id_expiry': False,

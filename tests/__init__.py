@@ -20,3 +20,4 @@ from . import test_tracking_start
 from . import test_guide
 from . import test_supplier_stamp
 from . import test_couriers
+from . import test_stamp_agent

@@ -248,7 +248,7 @@ class SecretariatChequeDesk(models.AbstractModel):
         for supplier, group in deliveries._by_supplier().items():
             one = Courier._status(
                 supplier, name, phone, id_number, bool(stamp),
-                expected_names=[n for d in group for n in d._stamp_expected_names()],
+                expected_names=[n for d in group for n in d._stamp_expected_names(agents=False)],
                 courier_id=int(courier_id) if courier_id else None)
             status['blocked'] = status['blocked'] or one['blocked']
             status['vigilance'] = status['vigilance'] or one['vigilance']

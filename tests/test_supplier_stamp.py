@@ -10,7 +10,7 @@ import json
 from unittest.mock import patch
 
 from odoo import fields
-from odoo.exceptions import UserError
+from odoo.exceptions import UserError, ValidationError
 from odoo.tests.common import HttpCase, TransactionCase, tagged
 
 from ..controllers.mobile_api import PREFIX
@@ -254,6 +254,102 @@ class TestSupplierStamp(ChequeDeliveryCommon):
         check = self._scan(delivery, supplier_stamp=stamp('TRANSPORTS YAO'))
         self.assertFalse(check['stamp_read']['name_waived'])
 
+    def test_reglage_restreint_a_certains_fournisseurs(self):
+        dest = self.dest_sp.sudo()
+        dest.write({'stamp_name_policy': 'any', 'stamp_any_scope': 'only',
+                    'stamp_any_partner_ids': [(6, 0, self.supplier_other.ids)]})
+        delivery = self._delivery()
+        self.assertFalse(delivery._stamp_any_rule(), "fournisseur hors de la liste")
+        check = self._scan(delivery, supplier_stamp=stamp('TRANSPORTS YAO'))
+        self.assertFalse(check['stamp_read']['proves'])
+        self.assertEqual(delivery._to_api()['stamp_name_policy'], 'beneficiary')
+        dest.stamp_any_partner_ids = [(6, 0, self.supplier_sp.ids)]
+        self.assertEqual(delivery._stamp_any_rule(), 'stamp')
+        self.assertEqual(delivery._to_api()['stamp_name_policy'], 'any')
+        dest.stamp_any_scope = 'except'
+        self.assertFalse(delivery._stamp_any_rule(), "fournisseur exclu")
+        dest.stamp_any_partner_ids = [(6, 0, self.supplier_other.ids)]
+        self.assertEqual(delivery._stamp_any_rule(), 'stamp', "seul un autre est exclu")
+        with self.assertRaisesRegex(ValidationError, "au moins un fournisseur"):
+            dest.stamp_any_partner_ids = [(5, 0, 0)]
+
+    def _confirmed_courier(self, name='YAO Koffi (coursier)'):
+        return self.env['secretariat.courier'].sudo().create({
+            'name': name, 'partner_id': self.supplier_sp.id, 'phone': '0707070707',
+            'state': 'confirmed', 'confirmed_how': 'manager'})
+
+    def test_cachet_a_un_autre_nom_avec_coursier_confirme_exige(self):
+        self.dest_sp.sudo().write({'stamp_name_policy': 'any',
+                                   'stamp_any_courier': 'confirmed'})
+        delivery = self._delivery()
+        self.assertTrue(self._desk().desk_rules(delivery.ids)['stamp_any_needs_courier'])
+        self.assertEqual(delivery._to_api()['stamp_any_courier'], 'confirmed')
+        check = self._scan(delivery, supplier_stamp=stamp('TRANSPORTS YAO'))
+        read = check['stamp_read']
+        self.assertEqual((read['proves'], read['courier_needed']), (True, True),
+                         "case préremplie, sous réserve du coursier")
+        # Personne inconnue : justification (ou pièce d'identité).
+        decided = self._desk().desk_check_decision(
+            check['id'], delivery.ids, '', True, 'KONE Issa', '0101010101', None)
+        self.assertEqual(decided['decision'], 'reason')
+        self.assertIn("coursier confirmé", decided['message'])
+        self.assertTrue(decided['stamp_read']['courier_unconfirmed'])
+        with self.assertRaisesRegex(UserError, "coursier confirmé"):
+            self._desk().desk_confirm(self._values(
+                delivery, check_id=check['id'], supplier_stamp=True,
+                recipient_name='KONE Issa', recipient_phone='0101010101'))
+        # Coursier confirmé : le cachet suffit.
+        courier = self._confirmed_courier()
+        decided = self._desk().desk_check_decision(
+            check['id'], delivery.ids, '', True, '', '', courier.id)
+        self.assertEqual(decided['decision'], 'confirm', decided['message'])
+        done = self._desk().desk_confirm(self._values(
+            delivery, check_id=check['id'], supplier_stamp=True, courier_id=courier.id))
+        self.assertEqual(done['state'], 'ok')
+        self.assertTrue(delivery.stamp_name_waived)
+        self.assertEqual(delivery.courier_id, courier)
+
+    def test_coursier_inconnu_justifie(self):
+        self.dest_sp.sudo().write({'stamp_name_policy': 'any',
+                                   'stamp_any_courier': 'confirmed'})
+        delivery = self._delivery()
+        check = self._scan(delivery, supplier_stamp=stamp('TRANSPORTS YAO'))
+        done = self._desk().desk_confirm(self._values(
+            delivery, check_id=check['id'], supplier_stamp=True,
+            reason="Le fournisseur a confirmé par téléphone."))
+        self.assertEqual(done['state'], 'review', "le Responsable est averti")
+        self.assertFalse(delivery.stamp_name_waived)
+        self.assertEqual(delivery.courier_id.state, 'to_confirm')
+
+    def test_meme_cachet_accepte_deux_fois_a_reconnaitre(self):
+        self.dest_sp.sudo().stamp_name_policy = 'any'
+        activity_type = self.env.ref('ivorycocoa_secretariat.mail_activity_stamp_to_learn')
+        Activity = self.env['mail.activity'].sudo()
+        deliveries = self.env['secretariat.cheque.delivery']
+        for _i in range(2):
+            delivery = self._delivery()
+            check = self._scan(delivery, supplier_stamp=stamp('TRANSPORTS YAO'))
+            self._desk().desk_confirm(self._values(
+                delivery, check_id=check['id'], supplier_stamp=True))
+            self.assertTrue(delivery.stamp_name_waived)
+            deliveries |= delivery
+        domain = [('res_model', '=', deliveries._name), ('res_id', 'in', deliveries.ids),
+                  ('activity_type_id', '=', activity_type.id)]
+        activities = Activity.search(domain)
+        self.assertTrue(activities, "proposé au Responsable au 2e passage")
+        self.assertEqual(set(activities.mapped('res_id')), {deliveries[-1].id})
+        self.assertIn(self.sec_manager, activities.user_id)
+        # Un 3e passage ne double pas la proposition.
+        third = self._delivery()
+        check = self._scan(third, supplier_stamp=stamp('TRANSPORTS YAO'))
+        self._desk().desk_confirm(self._values(third, check_id=check['id'], supplier_stamp=True))
+        self.assertFalse(Activity.search_count([
+            ('res_model', '=', third._name), ('res_id', '=', third.id),
+            ('activity_type_id', '=', activity_type.id)]))
+        deliveries[-1].with_user(self.sec_manager).action_learn_stamp_name()
+        self.assertFalse(Activity.search(domain), "cachet reconnu : proposition close")
+        self.assertFalse(third.stamp_name_unknown)
+
     def test_destination_qui_exige_toujours_la_piece(self):
         self.dest_sp.sudo().discharge_id_policy = 'always'
         delivery = self._delivery()
@@ -442,3 +538,36 @@ class TestStampMobileApi(HttpCase, ChequeDeliveryCommon):
         self.assertTrue(item['discharge_stamp'])
         self.assertEqual(item['id_policy'], 'no_stamp')
         self.assertEqual(item['discharge_stamp_name'], delivery.beneficiary)
+
+    def test_application_coursier_confirme_exige(self):
+        self.dest_sp.sudo().write({'stamp_name_policy': 'any',
+                                   'stamp_any_courier': 'confirmed'})
+        courier = self.env['secretariat.courier'].sudo().create({
+            'name': 'YAO Koffi', 'partner_id': self.supplier_sp.id,
+            'state': 'confirmed', 'confirmed_how': 'manager'})
+        delivery = self._print(self._check())
+        auth = {'Authorization': 'Bearer %s' % self._login(self.sec_sp)}
+        result = transcription(number=delivery.check_number, amount='1 250 000',
+                               payee=delivery.beneficiary, id_number=None,
+                               supplier_stamp=stamp('TRANSPORTS YAO'))
+        with patch(READ, return_value=(result, META)):
+            response = self.url_open(
+                PREFIX + '/discharge-checks',
+                data={'delivery_ids': str(delivery.id), 'client_uuid': 'uuid-autre-nom'},
+                files={'photos': ('decharge.jpg', JPEG, 'image/jpeg')}, headers=auth)
+        check = response.json()['data']
+        self.assertTrue(check['stamp_read']['courier_needed'])
+        url = PREFIX + '/discharge-checks/%d?delivery_ids=%d&supplier_stamp=1' % (
+            check['id'], delivery.id)
+        data = self.url_open(url + '&recipient_name=KONE+Issa', headers=auth).json()['data']
+        self.assertEqual(data['decision'], 'reason')
+        data = self.url_open(url + '&recipient_name=YAO+Koffi&courier_id=%d' % courier.id,
+                             headers=auth).json()['data']
+        self.assertEqual(data['decision'], 'confirm', data['message'])
+        json_headers = dict(auth, **{'Content-Type': 'application/json'})
+        response = self.url_open(PREFIX + '/deliveries/confirm', data=json.dumps({
+            'check_id': check['id'], 'delivery_ids': delivery.ids, 'supplier_stamp': True,
+            'recipient_name': 'YAO Koffi', 'recipient_phone': '', 'courier_id': courier.id}),
+            headers=json_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()['data']['items'][0]['stamp_name_waived'])

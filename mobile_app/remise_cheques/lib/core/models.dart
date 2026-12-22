@@ -127,6 +127,7 @@ class Delivery {
       stampNamePolicy = _s(j['stamp_name_policy']).isEmpty
           ? 'beneficiary'
           : _s(j['stamp_name_policy']),
+      stampAnyCourier = _s(j['stamp_any_courier']),
       dischargeStamp = _b(j['discharge_stamp']),
       state = _s(j['state']),
       stateLabel = _s(j['state_label']),
@@ -185,6 +186,11 @@ class Delivery {
   /// « any » : tout cachet apposé suffit, quel que soit son nom.
   final String stampNamePolicy;
   bool get stampAnyName => stampNamePolicy == 'any';
+
+  /// « confirmed » : un cachet à un autre nom n'est accepté qu'avec un
+  /// coursier confirmé du fournisseur.
+  final String stampAnyCourier;
+  bool get stampAnyNeedsCourier => stampAnyCourier == 'confirmed';
 
   /// La décharge de ce chèque remis porte le cachet du fournisseur.
   final bool dischargeStamp;
@@ -463,6 +469,7 @@ class StampRead {
       nameResult = Criterion.parse(j['name_result']),
       proves = _b(j['proves']),
       nameWaived = _b(j['name_waived']),
+      courierNeeded = _b(j['courier_needed']),
       seen = _b(j['seen']);
 
   /// applied | unclear | copied | drawer (celui d'ICP) | none.
@@ -481,8 +488,18 @@ class StampRead {
   /// destination (« quel que soit le nom du cachet »).
   final bool nameWaived;
 
+  /// Accepté seulement si la personne est un coursier confirmé du
+  /// fournisseur (pas encore vérifié : la personne n'est pas saisie).
+  final bool courierNeeded;
+
   /// (critère, texte) pour la carte du contrôle.
   (Criterion, String) get summary {
+    if (courierNeeded) {
+      return (
+        Criterion.near,
+        '« $name » : autre nom, accepté avec un coursier confirmé',
+      );
+    }
     if (nameWaived && nameResult == Criterion.mismatch) {
       return (Criterion.near, '« $name » : autre nom, accepté ici');
     }

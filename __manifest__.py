@@ -110,7 +110,11 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
   contraire, tout cachet apposé peut suffire quel que soit son nom
   (« Nom porté par le cachet » : chèque au nom du gérant, cachet de la
   coopérative…) — le cachet d'ICP et la photocopie ne comptent jamais, et
-  un cachet à un autre nom ne confirme pas le coursier d'office.
+  un cachet à un autre nom ne confirme pas le coursier d'office. Ce réglage
+  vaut pour tous les fournisseurs de la destination, ou seulement / sauf
+  ceux choisis ; il peut exiger un coursier déjà confirmé (par défaut, le
+  cachet suffit). Le même cachet accepté deux fois : activité « Cachet à
+  reconnaître » pour le Responsable.
 * **Coursiers des fournisseurs** : le nom du coursier ne figure pas sur
   la décharge ; la secrétaire le lui demande, ou le choisit parmi les
   coursiers déjà venus pour ce fournisseur (guichet, assistant,

@@ -187,6 +187,43 @@ class SecretariatChequeDestination(models.Model):
              "la coopérative…). Le nom lu reste noté sur la remise. Le cachet "
              "d'ICP et un cachet seulement photocopié ne comptent jamais.",
     )
+    stamp_any_scope = fields.Selection(
+        [
+            ('all', "Tous les fournisseurs de la destination"),
+            ('only', "Seulement les fournisseurs choisis"),
+            ('except', "Tous, sauf les fournisseurs choisis"),
+        ],
+        string="Pour quels fournisseurs",
+        default='all',
+        required=True,
+        tracking=True,
+        help="À qui s'applique « Quel que soit le nom du cachet » : à tous les "
+             "fournisseurs des chèques de cette destination (par défaut), "
+             "seulement à ceux choisis, ou à tous sauf ceux choisis. Pour les "
+             "autres, le cachet doit porter le nom du bénéficiaire.",
+    )
+    stamp_any_partner_ids = fields.Many2many(
+        'res.partner',
+        'secretariat_destination_stamp_any_partner_rel',
+        'destination_id', 'partner_id',
+        string="Fournisseurs choisis",
+        help="Fournisseurs (leur société) visés par « Seulement » ou « Sauf ».",
+    )
+    stamp_any_courier = fields.Selection(
+        [
+            ('stamp', "Le cachet suffit"),
+            ('confirmed', "Coursier confirmé exigé"),
+        ],
+        string="Coursier avec un cachet à un autre nom",
+        default='stamp',
+        required=True,
+        tracking=True,
+        help="Le cachet suffit (par défaut) : un cachet à un autre nom tient "
+             "lieu de pièce, quel que soit le coursier.\n"
+             "Coursier confirmé exigé : seulement si la personne est déjà un "
+             "coursier confirmé de ce fournisseur (registre des coursiers) ; "
+             "sinon, sa pièce d'identité ou une justification est demandée.",
+    )
     discharge_id_policy = fields.Selection(
         [
             ('no_stamp', "Seulement sans cachet du fournisseur"),
@@ -287,6 +324,33 @@ class SecretariatChequeDestination(models.Model):
     # ------------------------------------------------------------------
     # Contraintes
     # ------------------------------------------------------------------
+    @api.constrains('stamp_name_policy', 'stamp_any_scope', 'stamp_any_partner_ids')
+    def _check_stamp_any_partners(self):
+        for record in self:
+            if record.stamp_name_policy == 'any' and record.stamp_any_scope != 'all' \
+                    and not record.stamp_any_partner_ids:
+                raise ValidationError(_(
+                    "« %s » : choisissez au moins un fournisseur pour « Seulement » ou "
+                    "« Sauf », ou appliquez le réglage à tous les fournisseurs.",
+                    record.name))
+
+    def _stamp_any_rule(self, partner):
+        """Ce que la destination permet pour un cachet à un autre nom que
+        le bénéficiaire, chez ce fournisseur : False (le nom doit
+        correspondre), 'stamp' (le cachet suffit) ou 'confirmed' (avec un
+        coursier confirmé de ce fournisseur)."""
+        self.ensure_one()
+        destination = self.sudo()
+        if destination.stamp_name_policy != 'any':
+            return False
+        supplier = partner.sudo().commercial_partner_id
+        if destination.stamp_any_scope != 'all':
+            chosen = destination.stamp_any_partner_ids.commercial_partner_id
+            inside = bool(supplier) and supplier in chosen
+            if inside != (destination.stamp_any_scope == 'only'):
+                return False
+        return destination.stamp_any_courier or 'stamp'
+
     @api.constrains('alert_days', 'critical_days')
     def _check_delays(self):
         for record in self:

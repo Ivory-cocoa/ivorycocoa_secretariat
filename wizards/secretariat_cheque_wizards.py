@@ -398,7 +398,12 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
                 "Cachet lu sur la décharge : %(name)s (%(state)s).",
                 name=("« %s »" % stamp['name']) if stamp['name'] else _("nom illisible"),
                 state=stamp['state_label'].lower())
-            if stamp.get('name_waived') and stamp['name_result'] == 'mismatch':
+            if stamp.get('courier_needed'):
+                self.stamp_message += " " + _(
+                    "Il porte un autre nom que le bénéficiaire : accepté pour cette "
+                    "destination si la personne est un coursier confirmé du "
+                    "fournisseur.")
+            elif stamp.get('name_waived'):
                 self.stamp_message += " " + _(
                     "Il porte un autre nom que le bénéficiaire : accepté pour cette "
                     "destination.")
@@ -488,7 +493,10 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
                 return self._reopen()
             decision = self.check_id._decision(
                 deliveries, id_number=self.recipient_id_number or '',
-                stamp=self.supplier_stamp)
+                stamp=self.supplier_stamp, courier={
+                    'name': self.recipient_name, 'phone': self.recipient_phone,
+                    'id_number': self.recipient_id_number,
+                    'courier_id': self.courier_id.id or None})
             self.ai_decision = decision['action']
             self.ai_message = decision['message']
             ready = decision['action'] == 'confirm' or (

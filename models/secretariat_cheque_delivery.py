@@ -30,6 +30,8 @@ from odoo.tools import format_amount, format_date
 #: pas : l'écriture exige aussi ``env.su``.
 SYNC_CONTEXT = 'secretariat_cheque_delivery_sync'
 MANAGER_GROUP = 'ivorycocoa_secretariat.group_secretariat_manager'
+# Même cachet à un autre nom accepté N fois : proposer de le reconnaître.
+STAMP_LEARN_HINT = 2
 
 #: Champs qu'aucune saisie directe ne peut modifier : ils ne changent que par
 #: les boutons (accuser réception, confirmer la remise, annuler la remise) ou
@@ -41,7 +43,8 @@ PROTECTED_FIELDS = {
     'delivery_recorded_on', 'recipient_name', 'recipient_id_number',
     'recipient_id_kind', 'recipient_id_expiry', 'recipient_id_source',
     'recipient_phone', 'discharge_attachment_ids', 'reset_count',
-    'discharge_stamp', 'discharge_stamp_name', 'courier_id', 'courier_vigilance',
+    'discharge_stamp', 'discharge_stamp_name', 'stamp_name_waived',
+    'courier_id', 'courier_vigilance',
     'anomaly_notified', 'discharge_check_id', 'discharge_ai_state',
     'discharge_ai_reason', 'discharge_ai_retries', 'discharge_reviewed_by_id',
     'discharge_reviewed_on', 'confirm_channel',
@@ -216,6 +219,10 @@ class SecretariatChequeDelivery(models.Model):
         index=True, ondelete='set null',
         help="La personne qui a retiré le chèque, dans le registre des "
              "coursiers du fournisseur.")
+    stamp_name_waived = fields.Boolean(
+        string="Cachet à un autre nom accepté", readonly=True, copy=False, index=True,
+        help="Le cachet porte un autre nom que le bénéficiaire ; le réglage de la "
+             "destination l'a accepté sans pièce d'identité ni justification.")
     courier_vigilance = fields.Boolean(
         string="Coursier à confirmer", readonly=True, copy=False, index=True,
         help="Coursier pas encore confirmé (premier passage, par exemple), venu "
@@ -579,11 +586,43 @@ class SecretariatChequeDelivery(models.Model):
             return True
         return 'always' in self.sudo().mapped('destination_id.discharge_id_policy')
 
+    def _stamp_any_rule(self):
+        """Pour UN chèque : ce que sa destination permet pour un cachet à un
+        autre nom que le bénéficiaire (False, 'stamp' ou 'confirmed', voir
+        ``secretariat.cheque.destination._stamp_any_rule``)."""
+        self.ensure_one()
+        destination = self.sudo().destination_id
+        return destination._stamp_any_rule(self.sudo().partner_id) if destination else False
+
     def _stamp_any_name(self):
-        """Tout cachet apposé tient lieu de pièce, quel que soit son nom :
-        seulement si TOUTES les destinations de ces chèques le permettent."""
-        policies = self.sudo().mapped('destination_id.stamp_name_policy')
-        return bool(policies) and all(policy == 'any' for policy in policies)
+        """Un cachet à un autre nom peut tenir lieu de pièce : seulement si
+        TOUS ces chèques le permettent (destination et fournisseur)."""
+        return bool(self) and all(delivery._stamp_any_rule() for delivery in self)
+
+    def _courier_confirmed(self, courier):
+        """Pour UN chèque : la personne décrite par ``courier`` (dict ``name``,
+        ``phone``, ``id_number``, ``courier_id``) est-elle un coursier
+        confirmé de son fournisseur (ou le fournisseur lui-même) ? ``None`` :
+        pas encore saisie."""
+        self.ensure_one()
+        if not courier or not ((courier.get('name') or '').strip() or courier.get('courier_id')):
+            return None
+        supplier = self.sudo().partner_id.commercial_partner_id
+        if not supplier:
+            return False
+        courier_id = courier.get('courier_id')
+        name = (courier.get('name') or '').strip()
+        if not name and courier_id:
+            # Coursier choisi dans la liste, nom pas encore recopié.
+            name = self.env['secretariat.courier'].sudo().browse(int(courier_id)).exists().name or ''
+        status = self.env['secretariat.courier']._status(
+            supplier, name, courier.get('phone') or '',
+            courier.get('id_number') or '', True,
+            expected_names=self._stamp_expected_names(),
+            courier_id=int(courier_id) if courier_id else None)
+        if status['blocked']:
+            return False
+        return status['state'] == 'confirmed' or status['supplier_self']
 
     def _check_recipient_id_number(self, recipient_id_number, stamp=False):
         """Sans cachet du fournisseur (ou si la destination l'exige
@@ -641,6 +680,8 @@ class SecretariatChequeDelivery(models.Model):
                 raise UserError(_("Aucun nom de cachet à retenir sur %s.", delivery.name))
             supplier = delivery.sudo().partner_id.commercial_partner_id
             supplier._secretariat_add_stamp_name(delivery.discharge_stamp_name)
+            self.invalidate_model(['stamp_name_unknown'])
+            self._close_stamp_learning_activities(supplier)
             delivery.message_post(
                 body=_("Cachet « %(stamp)s » reconnu comme celui de %(supplier)s par %(user)s.",
                        stamp=delivery.discharge_stamp_name, supplier=supplier.name,
@@ -676,7 +717,8 @@ class SecretariatChequeDelivery(models.Model):
 
     def _confirm_delivery(self, delivered_date, recipient_name, recipient_id_number,
                           recipient_phone, uploads, note=False, identity=None,
-                          supplier_stamp=False, stamp_name=False, courier_id=None):
+                          supplier_stamp=False, stamp_name=False, courier_id=None,
+                          stamp_name_waived=False):
         """Marque ``self`` comme remis.
 
         ``identity`` : ce que le contrôle de la décharge sait de la pièce
@@ -685,6 +727,8 @@ class SecretariatChequeDelivery(models.Model):
         que si la destination le veut) ; ``stamp_name`` : nom lu sur le
         cachet. ``courier_id`` : coursier choisi dans la liste des coursiers
         habituels (rapproché par le nom, le téléphone et la pièce sinon).
+        ``stamp_name_waived`` : cachet à un autre nom accepté par le réglage
+        de la destination.
 
         ``uploads`` : liste de ``(nom, données base64, type MIME)``. Chaque
         fiche reçoit SA copie de la décharge (le fichier lui-même n'est stocké
@@ -778,6 +822,7 @@ class SecretariatChequeDelivery(models.Model):
                 'recipient_name': recipient_name,
                 'discharge_stamp': supplier_stamp,
                 'discharge_stamp_name': stamp_name,
+                'stamp_name_waived': bool(supplier_stamp and stamp_name and stamp_name_waived),
                 'recipient_id_number': (recipient_id_number or "").strip() or False,
                 **identity_values,
                 'recipient_phone': (recipient_phone or "").strip() or False,
@@ -808,7 +853,7 @@ class SecretariatChequeDelivery(models.Model):
             if stamp_name and delivery.stamp_name_unknown:
                 body += " " + (_("Cachet à un autre nom que le bénéficiaire, accepté par "
                                  "le réglage de la destination.")
-                               if delivery._stamp_any_name() else
+                               if delivery.stamp_name_waived else
                                _("Cachet à un autre nom que le bénéficiaire."))
             delivery.message_post(
                 body=body, attachment_ids=attachments.ids,
@@ -819,7 +864,62 @@ class SecretariatChequeDelivery(models.Model):
             if courier and vigilance:
                 courier._ask_confirmation(trusted.filtered(
                     lambda d: d.sudo().partner_id.commercial_partner_id == supplier))
+        trusted.filtered('stamp_name_waived')._suggest_learning_stamp()
         return True
+
+    def _suggest_learning_stamp(self):
+        """Le même cachet à un autre nom revient pour un fournisseur
+        (``STAMP_LEARN_HINT`` remises) : une activité propose au Responsable
+        de le reconnaître (« Reconnaître ce cachet »), pour que les
+        décharges suivantes le reconnaissent sans le réglage."""
+        from .discharge_reader import normalize_name
+        activity_type = self.env.ref(
+            'ivorycocoa_secretariat.mail_activity_stamp_to_learn', raise_if_not_found=False)
+        root = self.env.ref('base.user_root')
+        managers = self.env.ref(MANAGER_GROUP).sudo().users.filtered(
+            lambda u: not u.share and u.active and u != root)
+        Delivery = self.sudo()
+        for delivery in Delivery.browse(self.ids):
+            if not delivery.stamp_name_unknown:
+                continue
+            supplier = delivery.partner_id.commercial_partner_id
+            key = normalize_name(delivery.discharge_stamp_name)
+            same = Delivery.search([
+                ('partner_id', 'child_of', supplier.id),
+                ('state', '=', 'delivered'),
+                ('discharge_stamp_name', '!=', False),
+            ]).filtered(lambda d: normalize_name(d.discharge_stamp_name) == key)
+            if len(same) < STAMP_LEARN_HINT:
+                continue
+            if activity_type and self.env['mail.activity'].sudo().search_count([
+                    ('res_model', '=', delivery._name), ('res_id', 'in', same.ids),
+                    ('activity_type_id', '=', activity_type.id)]):
+                continue
+            note = Markup("<p>%s</p>") % _(
+                "Le cachet « %(stamp)s » a été accepté %(count)s fois pour %(supplier)s "
+                "grâce au réglage de la destination. Si c'est bien le cachet de ce "
+                "fournisseur, « Reconnaître ce cachet » l'ajoute à sa fiche : les "
+                "décharges suivantes le reconnaîtront.",
+                stamp=delivery.discharge_stamp_name, count=len(same), supplier=supplier.name)
+            for user in managers[:5]:
+                delivery.activity_schedule(
+                    activity_type_id=activity_type.id if activity_type else False,
+                    summary=_("Cachet à reconnaître : %s", delivery.discharge_stamp_name),
+                    note=note, user_id=user.id)
+
+    def _close_stamp_learning_activities(self, supplier):
+        """Le cachet est reconnu : les propositions devenues sans objet
+        pour ce fournisseur sont closes."""
+        activity_type = self.env.ref(
+            'ivorycocoa_secretariat.mail_activity_stamp_to_learn', raise_if_not_found=False)
+        if not activity_type:
+            return
+        activities = self.env['mail.activity'].sudo().search([
+            ('res_model', '=', self._name), ('activity_type_id', '=', activity_type.id)])
+        deliveries = self.sudo().browse(activities.mapped('res_id')).exists().filtered(
+            lambda d: d.partner_id.commercial_partner_id == supplier and not d.stamp_name_unknown)
+        activities.filtered(lambda a: a.res_id in deliveries.ids).action_feedback(
+            feedback=_("Cachet reconnu."))
 
     def _by_supplier(self):
         """Chèques groupés par fournisseur (sa société) ; ceux sans
@@ -875,10 +975,14 @@ class SecretariatChequeDelivery(models.Model):
             'courier_id': delivery.courier_id.id or None,
             'courier_state': delivery.sudo().courier_id.state or '',
             'courier_vigilance': delivery.courier_vigilance,
+            'stamp_name_waived': delivery.stamp_name_waived,
             # Pièce d'identité exigée même avec le cachet du fournisseur ?
             'id_policy': delivery.destination_id.sudo().discharge_id_policy or 'no_stamp',
-            # « any » : un cachet à un autre nom que le bénéficiaire suffit.
-            'stamp_name_policy': delivery.destination_id.sudo().stamp_name_policy or 'beneficiary',
+            # Règle effective pour CE fournisseur : « any » = un cachet à un
+            # autre nom que le bénéficiaire suffit (``stamp_any_courier`` :
+            # « confirmed » = avec un coursier confirmé).
+            'stamp_name_policy': 'any' if delivery._stamp_any_rule() else 'beneficiary',
+            'stamp_any_courier': delivery._stamp_any_rule() or '',
             'recipient_id_number': delivery.recipient_id_number or '',
             'recipient_id_kind': delivery.recipient_id_kind or '',
             'recipient_id_expiry': _api_d(delivery.recipient_id_expiry),
@@ -961,6 +1065,7 @@ class SecretariatChequeDelivery(models.Model):
             'discharge_stamp_name': False,
             'courier_id': False,
             'courier_vigilance': False,
+            'stamp_name_waived': False,
             'recipient_id_number': False,
             'recipient_id_kind': False,
             'recipient_id_expiry': False,

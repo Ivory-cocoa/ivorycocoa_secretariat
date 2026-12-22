@@ -348,5 +348,15 @@ void main() {
     expect(waived.proves, isTrue);
     expect(waived.summary.$1, Criterion.near);
     expect(waived.summary.$2, contains('accepté'));
+    final pending = StampRead.fromJson({
+      'state': 'applied',
+      'name': 'TRANSPORTS YAO',
+      'name_result': 'mismatch',
+      'proves': true,
+      'name_waived': true,
+      'courier_needed': true,
+      'seen': true,
+    });
+    expect(pending.summary.$2, contains('coursier confirmé'));
   });
 }

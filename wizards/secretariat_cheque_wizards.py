@@ -217,13 +217,29 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
         string="Remis le", required=True,
         default=fields.Date.context_today)
     recipient_name = fields.Char(
-        string="Remis à", required=True,
-        help="Le bénéficiaire, ou la personne qui retire le chèque pour lui.")
+        string="Remis à",
+        help="La personne qui retire le chèque et signe la décharge : le "
+             "plus souvent le coursier du fournisseur, parfois le "
+             "fournisseur lui-même.")
+    supplier_stamp = fields.Boolean(
+        string="Cachet du fournisseur sur la décharge",
+        help="Cochez si la décharge porte le cachet du fournisseur, apposé "
+             "lors de la remise. Il tient lieu de pièce d'identité (sauf si "
+             "la destination exige la pièce à chaque remise). La case est "
+             "cochée d'office quand l'IA lit sur la décharge le cachet du "
+             "bénéficiaire.")
+    id_required_with_stamp = fields.Boolean(compute='_compute_summary')
+    id_required = fields.Boolean(compute='_compute_id_required')
+    stamp_message = fields.Text(
+        readonly=True,
+        help="Ce que l'IA a lu du cachet sur la décharge.")
     recipient_id_number = fields.Char(
         string="Pièce d'identité",
         help="Numéro de la CNI, du passeport ou de la carte professionnelle "
-             "de la personne qui reçoit le chèque. Il figure sur la décharge : "
-             "laissé vide, il est lu sur la décharge jointe, puis proposé.")
+             "de la personne qui reçoit le chèque. Exigé si la décharge ne "
+             "porte pas le cachet du fournisseur (sa photocopie y figure "
+             "alors) : laissé vide, il est lu sur la décharge jointe, puis "
+             "proposé.")
     recipient_phone = fields.Char(string="Téléphone")
     default_recipient_name = fields.Char(readonly=True)
     identity_message = fields.Text(
@@ -261,12 +277,18 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
             wizard.delivery_count = len(deliveries)
             wizard.several_beneficiaries = len(deliveries.mapped('partner_id')) > 1
             wizard.discharge_required = any(deliveries.mapped('tracking_required'))
+            wizard.id_required_with_stamp = deliveries._id_required(True)
             totals = []
             for currency in deliveries.mapped('currency_id'):
                 amount = sum(deliveries.filtered(
                     lambda d: d.currency_id == currency).mapped('amount'))
                 totals.append(format_amount(self.env, amount, currency))
             wizard.total_display = " + ".join(totals)
+
+    @api.depends('supplier_stamp', 'delivery_ids')
+    def _compute_id_required(self):
+        for wizard in self:
+            wizard.id_required = wizard.delivery_ids._id_required(wizard.supplier_stamp)
 
     @api.model
     def _open_for(self, deliveries):
@@ -279,9 +301,10 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
                 "pas.", ", ".join((deliveries - pending).mapped('name'))))
         beneficiaries = set(pending.mapped('beneficiary'))
         name = beneficiaries.pop() if len(beneficiaries) == 1 else False
+        # Le nom n'est pas prérempli : le chèque est le plus souvent retiré
+        # par un coursier du fournisseur. Il est lu sur la décharge, ou saisi.
         wizard = self.create({
             'delivery_ids': [(6, 0, pending.ids)],
-            'recipient_name': name,
             'default_recipient_name': name,
         })
         return {
@@ -327,6 +350,21 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
             return False
         read = check._identity_read(self.delivered_date)
         filled = False
+        stamp = check._stamp_read(self.delivery_ids)
+        if stamp['proves'] and not self.supplier_stamp:
+            self.supplier_stamp = True
+            filled = True
+        if stamp['seen']:
+            self.stamp_message = _(
+                "Cachet lu sur la décharge : %(name)s (%(state)s).",
+                name=("« %s »" % stamp['name']) if stamp['name'] else _("nom illisible"),
+                state=stamp['state_label'].lower())
+        elif stamp['state'] == 'drawer':
+            self.stamp_message = _("Seul le cachet d'ICP (sur le chèque) a été vu : "
+                                   "pas de cachet du fournisseur.")
+        else:
+            self.stamp_message = _("Aucun cachet du fournisseur n'a été vu sur la décharge.")
+        name_empty = not (self.recipient_name or '').strip()
         if not (self.recipient_id_number or '').strip() and read['usable']:
             self.recipient_id_number = read['number_display']
             filled = True
@@ -334,6 +372,10 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
         if read['name'] and read['name_source'] == 'id' \
                 and name in ('', (self.default_recipient_name or '').strip()) \
                 and name != read['name']:
+            self.recipient_name = read['name']
+            filled = True
+        elif name_empty and read['name']:
+            # Nom écrit à la main par la personne (coursier) sur la décharge.
             self.recipient_name = read['name']
             filled = True
         parts = []
@@ -347,6 +389,9 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
             parts.append(_("Attention : cette pièce est expirée."))
         if read['legibility'] == 'poor':
             parts.append(_("La photocopie de la pièce est peu lisible : relisez chaque caractère."))
+        if not (self.recipient_name or '').strip():
+            parts.append(_("Indiquez le nom de la personne qui reçoit le chèque (le "
+                           "coursier, ou le fournisseur lui-même)."))
         if filled:
             parts.append(_("Comparez avec la pièce présentée, corrigez au besoin, "
                            "puis confirmez."))
@@ -372,15 +417,33 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
                 if self._prefill_identity():
                     self.ai_decision = False
                     return self._reopen()
-            if len(id_number_key(self.recipient_id_number)) < ID_NUMBER_MIN_CHARS:
+            if not (self.recipient_name or '').strip():
+                # Nom ni saisi ni lu sur la décharge (pas d'erreur : elle
+                # annulerait le contrôle déjà fait).
+                self.ai_decision = False
+                self.identity_message = "\n".join(filter(None, [
+                    self.identity_message,
+                    _("Indiquez le nom de la personne qui reçoit le chèque (le "
+                      "coursier, ou le fournisseur lui-même), puis confirmez.")]))
+                return self._reopen()
+            if deliveries._id_required(self.supplier_stamp) \
+                    and len(id_number_key(self.recipient_id_number)) < ID_NUMBER_MIN_CHARS:
                 # Pas d'erreur ici : elle annulerait le contrôle déjà fait.
                 self.ai_decision = False
                 self.identity_message = _(
                     "Le numéro de la pièce d'identité n'a pas pu être lu sur la "
-                    "décharge : saisissez-le (CNI, passeport…), puis confirmez.")
+                    "décharge : saisissez-le (CNI, passeport…), puis confirmez.") \
+                    if not self.supplier_stamp else _(
+                    "La destination exige la pièce d'identité même avec le cachet "
+                    "du fournisseur : saisissez son numéro, puis confirmez.")
+                if not self.supplier_stamp:
+                    self.identity_message += "\n" + _(
+                        "Si la décharge porte le cachet du fournisseur, cochez plutôt "
+                        "« Cachet du fournisseur sur la décharge ».")
                 return self._reopen()
             decision = self.check_id._decision(
-                deliveries, id_number=self.recipient_id_number or '')
+                deliveries, id_number=self.recipient_id_number or '',
+                stamp=self.supplier_stamp)
             self.ai_decision = decision['action']
             self.ai_message = decision['message']
             ready = decision['action'] == 'confirm' or (
@@ -391,12 +454,13 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
             self.check_id._confirm(
                 deliveries, self.delivered_date, self.recipient_name,
                 self.recipient_id_number, self.recipient_phone,
-                reason=self.override_reason, note=self.note)
+                reason=self.override_reason, note=self.note,
+                supplier_stamp=self.supplier_stamp)
         else:
             deliveries._confirm_delivery(
                 self.delivered_date, self.recipient_name, self.recipient_id_number,
                 self.recipient_phone, uploads, note=self.note,
-                identity={'source': 'manual'})
+                identity={'source': 'manual'}, supplier_stamp=self.supplier_stamp)
         # Les copies sont rattachées aux remises : les dépôts temporaires
         # de l'assistant n'ont plus d'usage.
         files.unlink()

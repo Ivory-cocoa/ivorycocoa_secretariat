@@ -65,6 +65,11 @@ class _DeliverFlowState extends State<DeliverFlow> {
 
   /// « J'ai comparé avec la pièce présentée ».
   bool _compared = false;
+
+  /// La décharge porte le cachet du fournisseur : prérempli par la lecture
+  /// tant que la secrétaire n'a pas choisi elle-même.
+  bool _stamp = false;
+  bool _stampTouched = false;
   final List<_Photo> _photos = [];
   bool _analyzing = false;
   String _uuid = randomId();
@@ -87,6 +92,8 @@ class _DeliverFlowState extends State<DeliverFlow> {
     if (draft != null) {
       _name.text = draft.recipient.name;
       _idNumber.text = draft.recipient.idNumber;
+      _stamp = draft.recipient.stamp;
+      _stampTouched = true;
       _phone.text = draft.recipient.phone;
       _note.text = draft.note;
       _date = draft.recipient.date;
@@ -110,7 +117,24 @@ class _DeliverFlowState extends State<DeliverFlow> {
     idNumber: _idNumber.text.trim(),
     phone: _phone.text.trim(),
     date: _date,
+    stamp: _stamp,
   );
+
+  /// Pièce d'identité exigée : pas de cachet du fournisseur, ou destination
+  /// qui l'exige à chaque remise.
+  bool get _idRequired =>
+      !_stamp || _d.idAlwaysRequired || (_check?.idRequiredWithStamp ?? false);
+
+  /// « J'ai comparé avec la pièce présentée » : seulement si une pièce est
+  /// en jeu et que la lecture a proposé quelque chose.
+  bool get _needsCompare =>
+      _proposed != null && (_idRequired || _idNumber.text.trim().isNotEmpty);
+
+  /// Le cachet lu préremplit le choix, tant que la secrétaire n'y a pas
+  /// touché.
+  void _applyStamp(StampRead? read) {
+    if (!_stampTouched) _stamp = read?.proves ?? false;
+  }
 
   // ------------------------------------------------------------------
   // Étapes
@@ -124,6 +148,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
           draft.checkId!,
           draft.deliveryIds,
           idNumber: draft.recipient.idNumber,
+          stamp: draft.recipient.stamp,
         );
         setState(() {
           _check = check;
@@ -172,11 +197,12 @@ class _DeliverFlowState extends State<DeliverFlow> {
     }
     _proposed = null;
     _compared = false;
+    if (!_stampTouched) _stamp = false;
   }
 
   bool _identityValid() {
     if (!(_form.currentState?.validate() ?? false)) return false;
-    if (_proposed != null && !_compared) {
+    if (_needsCompare && !_compared) {
       setState(
         () => _error = 'Comparez avec la pièce présentée, puis cochez la case.',
       );
@@ -243,6 +269,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
         _step = _Step.result;
         // L'identité lue sur la décharge préremplit « Qui le reçoit ».
         _applyIdentity(check.identityRead);
+        _applyStamp(check.stampRead);
         // Chèques du même bénéficiaire reconnus sur la photo : proposés.
         _extra.addAll(check.suggestedDeliveryIds.where(_knownSibling));
       });
@@ -283,7 +310,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
     try {
       final updated = await AppScope.of(
         context,
-      ).api.check(check.id, _ids, idNumber: _recipient.idNumber);
+      ).api.check(check.id, _ids, idNumber: _recipient.idNumber, stamp: _stamp);
       if (mounted) setState(() => _check = updated);
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -303,6 +330,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
         _check!.id,
         _ids,
         idNumber: _recipient.idNumber,
+        stamp: _stamp,
       );
       if (!mounted) return;
       setState(() => _check = check);
@@ -498,7 +526,55 @@ class _DeliverFlowState extends State<DeliverFlow> {
     final idRead = (read != null && read.usable) ? read.numberDisplay : '';
     final idTyped = _idNumber.text.trim();
     final nameTyped = _name.text.trim();
+    final stampRead = _check?.stampRead;
     return [
+      Text(
+        'La décharge porte-t-elle le cachet du fournisseur ?',
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+      if (stampRead != null && !(_check?.aiUnavailable ?? true))
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Text(
+            'Lu sur la décharge : ${stampRead.summary.$2}',
+            style: TextStyle(color: context.colors.onSurfaceVariant),
+          ),
+        ),
+      const SizedBox(height: 8),
+      SegmentedButton<bool>(
+        segments: const [
+          ButtonSegment(
+            value: true,
+            icon: Icon(Icons.approval),
+            label: Text('Oui, cachet'),
+          ),
+          ButtonSegment(
+            value: false,
+            icon: Icon(Icons.badge_outlined),
+            label: Text('Non : pièce'),
+          ),
+        ],
+        selected: {_stamp},
+        onSelectionChanged: (v) => setState(() {
+          _stamp = v.first;
+          _stampTouched = true;
+          _error = null;
+        }),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 14),
+        child: Text(
+          !_stamp
+              ? 'Sans cachet, la photocopie de la pièce d’identité du coursier '
+                    'figure sur la décharge : son numéro est exigé.'
+              : _idRequired
+              ? 'Pour cette destination, la pièce d’identité est exigée même '
+                    'avec le cachet.'
+              : 'Le cachet tient lieu de pièce d’identité : vérifiez qu’il est '
+                    'au nom de ${_d.beneficiary}.',
+          style: TextStyle(color: context.colors.onSurfaceVariant),
+        ),
+      ),
       if (read != null) ...[
         Banner2(
           tone: Tone.info,
@@ -506,8 +582,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
           title: 'Lu sur la décharge',
           body:
               '${[if (read.numberDisplay.isNotEmpty) read.numberDisplay, if (read.name.isNotEmpty) read.name, if (read.expiry.isNotEmpty) 'valable jusqu’au ${read.expiry}'].join(' · ')}\n'
-              'Comparez avec la pièce que la personne vous présente '
-              'et corrigez ce qui a été mal lu.',
+              '${read.numberDisplay.isNotEmpty ? 'Comparez avec la pièce que la personne vous présente et corrigez ce qui a été mal lu.' : 'Vérifiez le nom avec la personne présente.'}',
         ),
         if (read.expired) ...[
           const SizedBox(height: 8),
@@ -535,7 +610,8 @@ class _DeliverFlowState extends State<DeliverFlow> {
         onChanged: (_) => setState(() {}),
         decoration: const InputDecoration(
           labelText: 'Nom et prénoms *',
-          helperText: 'La personne présente, qui signe la décharge',
+          helperText:
+              'La personne présente (le coursier), qui signe la décharge',
           prefixIcon: Icon(Icons.person),
         ),
         validator: (v) => (v ?? '').trim().length < 3
@@ -561,17 +637,29 @@ class _DeliverFlowState extends State<DeliverFlow> {
         textInputAction: TextInputAction.next,
         onChanged: (_) => setState(() {}),
         decoration: InputDecoration(
-          labelText: 'N° de pièce d’identité *',
+          labelText: _idRequired
+              ? 'N° de pièce d’identité *'
+              : 'N° de pièce d’identité (facultatif)',
           helperText: idRead.isEmpty
               ? 'Recopié de la pièce présentée (CNI, passeport…)'
               : 'Lu sur la photocopie : vérifiez-le sur la pièce',
           helperMaxLines: 2,
           prefixIcon: const Icon(Icons.badge_outlined),
         ),
-        validator: (v) =>
-            (v ?? '').replaceAll(RegExp(r'[^0-9A-Za-z]'), '').length < 5
-            ? 'Indiquez le numéro de sa pièce d’identité.'
-            : null,
+        validator: (v) {
+          final chars = (v ?? '')
+              .replaceAll(RegExp(r'[^0-9A-Za-z]'), '')
+              .length;
+          if (_idRequired && chars < 5) {
+            return _stamp
+                ? 'La destination exige la pièce même avec le cachet.'
+                : 'Sans cachet, indiquez le numéro de sa pièce d’identité.';
+          }
+          if (!_idRequired && chars > 0 && chars < 5) {
+            return 'Numéro incomplet : complétez-le ou laissez-le vide.';
+          }
+          return null;
+        },
       ),
       if (idTyped.isNotEmpty)
         Align(
@@ -617,7 +705,7 @@ class _DeliverFlowState extends State<DeliverFlow> {
           prefixIcon: Icon(Icons.notes),
         ),
       ),
-      if (read != null)
+      if (_needsCompare)
         CheckboxListTile(
           contentPadding: EdgeInsets.zero,
           controlAffinity: ListTileControlAffinity.leading,
@@ -651,7 +739,9 @@ class _DeliverFlowState extends State<DeliverFlow> {
                   icon: Icons.cloud_off,
                   title: 'Pas de réseau : la décharge sera lue plus tard',
                   body:
-                      'Saisissez le nom et la pièce d’identité de la personne. '
+                      'Dites si la décharge porte le cachet du fournisseur, '
+                      'saisissez le nom de la personne et, sans cachet, sa pièce '
+                      'd’identité. '
                       'La remise est gardée sur le téléphone et partira toute '
                       'seule dès que le réseau revient.',
                 ),
@@ -867,8 +957,9 @@ class _DeliverFlowState extends State<DeliverFlow> {
             const SizedBox(height: 8),
             Text(
               'Elle vérifie que la photocopie du chèque n° ${_d.checkNumber} '
-              'figure sur la décharge et qu’elle est signée, puis elle lit '
-              'la pièce d’identité : vous n’aurez qu’à vérifier.',
+              'figure sur la décharge, avec le cachet du fournisseur et une '
+              'signature, puis elle lit le nom (et la pièce d’identité, s’il y '
+              'en a une) : vous n’aurez qu’à vérifier.',
               textAlign: TextAlign.center,
               style: TextStyle(color: context.colors.onSurfaceVariant),
             ),
@@ -913,24 +1004,33 @@ class _DeliverFlowState extends State<DeliverFlow> {
         body:
             'Vous pouvez confirmer : la décharge sera contrôlée automatiquement plus tard.',
       ),
-      // Chèque et signature reconnus, mais pièce d'identité non lue : une
-      // justification sera exigée, on ne montre pas un résultat tout vert.
+      // Chèque et signature reconnus, mais ni cachet du fournisseur ni
+      // pièce d'identité lisible : une justification sera exigée, on ne
+      // montre pas un résultat tout vert.
       Decision.confirm
-          when check.identityRead != null && !check.identityRead!.usable =>
+          when check.identityRead != null &&
+              !check.identityRead!.usable &&
+              (!(check.stampRead?.proves ?? false) ||
+                  check.idRequiredWithStamp) =>
         Banner2(
           tone: Tone.warning,
           icon: Icons.badge_outlined,
-          title: 'Chèque et signature reconnus, pièce d’identité non lue',
+          title: (check.stampRead?.proves ?? false)
+              ? 'Cachet reconnu, pièce d’identité non lue'
+              : 'Ni cachet du fournisseur ni pièce d’identité lisible',
           body:
               '${check.identityRead!.seen ? 'Le numéro de la pièce est illisible sur la photocopie.' : 'La photocopie de la pièce d’identité n’apparaît pas sur la décharge.'}\n'
-              'Reprenez la photo avec une photocopie complète. Sinon, saisissez le '
-              'numéro de la pièce présentée : une justification sera demandée.',
+              'Si la décharge porte le cachet du fournisseur, dites-le ci-dessous. '
+              'Sinon, reprenez la photo avec une photocopie complète, ou saisissez '
+              'le numéro de la pièce présentée : une justification sera demandée.',
         ),
       Decision.confirm => Banner2(
         tone: Tone.success,
         title: 'Décharge reconnue',
         body: check.message.isEmpty
-            ? 'La photocopie du chèque est signée par le bénéficiaire.'
+            ? ((check.stampRead?.proves ?? false)
+                  ? 'Photocopie du chèque, cachet du fournisseur et signature reconnus.'
+                  : 'La photocopie du chèque est signée par la personne.')
             : check.message,
       ),
       Decision.reason => Banner2(
@@ -950,8 +1050,9 @@ class _DeliverFlowState extends State<DeliverFlow> {
         tone: Tone.danger,
         title: 'Décharge refusée',
         body:
-            '${check.message}\n\nPhotographiez la photocopie de CE chèque, signée '
-            'par le bénéficiaire. En cas de doute, voyez le Responsable du secrétariat.',
+            '${check.message}\n\nPhotographiez la photocopie de CE chèque, avec le '
+            'cachet du fournisseur et la signature. En cas de doute, voyez le '
+            'Responsable du secrétariat.',
       ),
       Decision.skip => const Banner2(
         tone: Tone.neutral,
@@ -979,7 +1080,11 @@ class _DeliverFlowState extends State<DeliverFlow> {
                     decision != Decision.skip &&
                     !check.aiUnavailable) ...[
                   const SizedBox(height: 12),
-                  _Criteria(line: line, signature: check.signatureState),
+                  _Criteria(
+                    line: line,
+                    signature: check.signatureState,
+                    stamp: check.stampRead,
+                  ),
                 ],
                 if (suggested.isNotEmpty) ...[
                   const SizedBox(height: 16),
@@ -1118,12 +1223,16 @@ class _Tips extends StatelessWidget {
     const tips = [
       (
         Icons.content_copy,
-        'La décharge : la photocopie du chèque et celle de sa pièce d’identité, sur la même feuille.',
+        'La décharge : la photocopie du chèque, avec le cachet du fournisseur.',
+      ),
+      (
+        Icons.badge_outlined,
+        'Pas de cachet : la photocopie de la pièce d’identité du coursier, sur la même feuille.',
       ),
       (
         Icons.draw_outlined,
-        'La personne qui reçoit le chèque signe au stylo, de préférence bleu, à côté '
-            'du chèque, avec son nom, la date et « reçu ».',
+        'Le coursier signe au stylo, de préférence bleu, à côté du chèque, '
+            'avec son nom, la date et « reçu ».',
       ),
       (
         Icons.visibility_outlined,
@@ -1169,10 +1278,13 @@ class _Tips extends StatelessWidget {
 
 /// Ce que l'IA a lu, critère par critère.
 class _Criteria extends StatelessWidget {
-  const _Criteria({required this.line, required this.signature});
+  const _Criteria({required this.line, required this.signature, this.stamp});
 
   final CheckLine line;
   final SignatureState signature;
+
+  /// null avec un serveur d'avant 17.0.4.12.0.
+  final StampRead? stamp;
 
   @override
   Widget build(BuildContext context) {
@@ -1222,6 +1334,8 @@ class _Criteria extends StatelessWidget {
             row('Bénéficiaire', line.payee, line.payeeRead),
             // Pas de signature vue : c'est un constat, pas une illisibilité.
             row('Signature', signature.criterion, signature.label, seen: true),
+            if (stamp != null)
+              row('Cachet', stamp!.summary.$1, stamp!.summary.$2, seen: true),
           ],
         ),
       ),

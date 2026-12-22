@@ -18,3 +18,4 @@ from . import test_identity_from_scan
 from . import test_client_ip
 from . import test_tracking_start
 from . import test_guide
+from . import test_supplier_stamp

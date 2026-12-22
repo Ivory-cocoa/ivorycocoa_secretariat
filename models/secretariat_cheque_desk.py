@@ -221,6 +221,9 @@ class SecretariatChequeDesk(models.AbstractModel):
             'count': len(deliveries),
             # La remise ne peut précéder l'émission d'aucun des chèques.
             'min_date': fields.Date.to_string(max(emitted)) if emitted else False,
+            # Avec le cachet du fournisseur, la pièce d'identité n'est
+            # exigée que si une destination la veut à chaque remise.
+            'id_required_with_stamp': deliveries._id_required(True),
         }
 
     @api.model
@@ -265,8 +268,8 @@ class SecretariatChequeDesk(models.AbstractModel):
         return decoded
 
     @api.model
-    def _check_payload(self, check, deliveries, id_number=None):
-        data = check._to_api(deliveries, id_number)
+    def _check_payload(self, check, deliveries, id_number=None, stamp=None):
+        data = check._to_api(deliveries, id_number, stamp)
         verdicts = dict(VERDICT_SELECTION)
         criteria = dict(CRITERION_SELECTION)
         by_id = {line.delivery_id.id: line for line in check.line_ids}
@@ -334,13 +337,15 @@ class SecretariatChequeDesk(models.AbstractModel):
         return self._check_payload(check, deliveries, id_number)
 
     @api.model
-    def desk_check_decision(self, check_id, delivery_ids, id_number=None):
+    def desk_check_decision(self, check_id, delivery_ids, id_number=None, stamp=None):
         """Décision recalculée quand la secrétaire ajoute un chèque reconnu
-        sur la même décharge, ou corrige la pièce d'identité."""
+        sur la même décharge, ou valide « qui le reçoit » (cachet du
+        fournisseur annoncé, pièce d'identité saisie)."""
         self._check_desk_access()
         check = self._own_check(check_id)
         deliveries = self._deliveries(delivery_ids)
-        return self._check_payload(check, deliveries, id_number)
+        return self._check_payload(check, deliveries, id_number,
+                                   None if stamp is None else bool(stamp))
 
     @api.model
     def _own_check(self, check_id):
@@ -358,6 +363,7 @@ class SecretariatChequeDesk(models.AbstractModel):
     def desk_confirm(self, values):
         """Confirme la remise. ``values`` : ``delivery_ids``, ``delivered_date``,
         ``recipient_name``, ``recipient_id_number``, ``recipient_phone``,
+        ``supplier_stamp`` (la décharge porte le cachet du fournisseur),
         ``note``, puis soit ``check_id`` (décharge contrôlée par l'IA, avec
         ``reason`` si la règle l'exige), soit ``files`` (contrôle inactif)."""
         self._check_desk_access()
@@ -372,6 +378,7 @@ class SecretariatChequeDesk(models.AbstractModel):
         id_number = (values.get('recipient_id_number') or '').strip() or False
         id_kind = (values.get('recipient_id_kind') or '').strip() or False
         phone = (values.get('recipient_phone') or '').strip() or False
+        stamp = bool(values.get('supplier_stamp'))
         note = (values.get('note') or '').strip() or False
         Check = self.env['secretariat.cheque.discharge.check']
         result = {'state': 'none', 'verdict': False}
@@ -381,7 +388,7 @@ class SecretariatChequeDesk(models.AbstractModel):
                 deliveries, delivered_date, recipient_name,
                 recipient_id_number=id_number, recipient_phone=phone,
                 reason=values.get('reason') or False, note=note,
-                recipient_id_kind=id_kind)
+                recipient_id_kind=id_kind, supplier_stamp=stamp)
         else:
             uploads = [(name, base64.b64encode(raw), mimetype)
                        for name, raw, mimetype in self._decode_files(values.get('files'))]
@@ -391,7 +398,7 @@ class SecretariatChequeDesk(models.AbstractModel):
                 raise UserError(_("Faites d'abord contrôler la décharge (étape « Contrôle »)."))
             deliveries._confirm_delivery(
                 delivered_date, recipient_name, id_number, phone, uploads, note=note,
-                identity={'kind': id_kind, 'source': 'manual'})
+                identity={'kind': id_kind, 'source': 'manual'}, supplier_stamp=stamp)
         deliveries.invalidate_recordset()
         return {
             **result,

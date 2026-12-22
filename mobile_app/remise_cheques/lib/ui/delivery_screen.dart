@@ -155,6 +155,10 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
                             strong: true,
                           ),
                           InfoRow('Remis à', d.recipientName, strong: true),
+                          InfoRow(
+                            'Cachet du fournisseur',
+                            d.dischargeStamp ? 'Oui' : '',
+                          ),
                           InfoRow('Pièce d’identité', d.recipientIdNumber),
                           InfoRow('Téléphone', d.recipientPhone),
                           InfoRow('Par', d.deliveredBy),

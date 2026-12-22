@@ -123,6 +123,8 @@ class Delivery {
       destinationName = _s(j['destination_name']),
       trackingRequired = _b(j['tracking_required']),
       aiMode = _s(j['ai_mode']),
+      idPolicy = _s(j['id_policy']).isEmpty ? 'no_stamp' : _s(j['id_policy']),
+      dischargeStamp = _b(j['discharge_stamp']),
       state = _s(j['state']),
       stateLabel = _s(j['state_label']),
       alertLevel = _s(j['alert_level']),
@@ -166,6 +168,13 @@ class Delivery {
   final String destinationName;
   final bool trackingRequired;
   final String aiMode;
+
+  /// « no_stamp » : pièce d'identité exigée seulement sans cachet du
+  /// fournisseur ; « always » : exigée même avec le cachet.
+  final String idPolicy;
+
+  /// La décharge de ce chèque remis porte le cachet du fournisseur.
+  final bool dischargeStamp;
   final String state;
   final String stateLabel;
   final String alertLevel;
@@ -190,6 +199,7 @@ class Delivery {
   bool get delivered => state == 'delivered';
   bool get received => receivedDate != null;
   bool get aiActive => aiMode != 'off';
+  bool get idAlwaysRequired => idPolicy == 'always';
 }
 
 class DeliveryPage {
@@ -278,7 +288,7 @@ enum SignatureState {
   handwritten(Criterion.match, 'ajoutée à la main'),
   unclear(Criterion.near, 'douteuse : vérifiez la photo'),
   copied(Criterion.mismatch, 'photocopiée, pas signée à la remise'),
-  none(Criterion.mismatch, 'aucune signature du bénéficiaire');
+  none(Criterion.mismatch, 'aucune signature de la personne');
 
   const SignatureState(this.criterion, this.label);
 
@@ -329,6 +339,47 @@ class IdentityRead {
   bool get hasSomething => usable || name.isNotEmpty;
 }
 
+/// Cachet du fournisseur lu sur la décharge (serveur 17.0.4.12.0).
+class StampRead {
+  StampRead.fromJson(Map<String, dynamic> j)
+    : state = _s(j['state']).isEmpty ? 'none' : _s(j['state']),
+      name = _s(j['name']),
+      details = _s(j['details']),
+      nameResult = Criterion.parse(j['name_result']),
+      proves = _b(j['proves']),
+      seen = _b(j['seen']);
+
+  /// applied | unclear | copied | drawer (celui d'ICP) | none.
+  final String state;
+  final String name;
+  final String details;
+
+  /// Nom du cachet comparé au bénéficiaire.
+  final Criterion nameResult;
+
+  /// Apposé au nom du bénéficiaire : il tient lieu de pièce d'identité.
+  final bool proves;
+  final bool seen;
+
+  /// (critère, texte) pour la carte du contrôle.
+  (Criterion, String) get summary {
+    if (seen && nameResult == Criterion.mismatch) {
+      return (Criterion.mismatch, 'au nom d’un autre : « $name »');
+    }
+    return switch (state) {
+      'applied' when nameResult == Criterion.unread => (
+        Criterion.near,
+        'apposé, nom illisible : vérifiez-le',
+      ),
+      'applied' => (Criterion.match, name.isEmpty ? 'apposé' : '« $name »'),
+      'unclear' => (Criterion.near, 'douteux : vérifiez la décharge'),
+      'copied' => (Criterion.mismatch, 'photocopié, pas apposé à la remise'),
+      'drawer' => (Criterion.mismatch, 'seul celui d’ICP (sur le chèque)'),
+      _ => (Criterion.mismatch, 'aucun cachet du fournisseur'),
+    };
+  }
+}
+
 class DischargeCheck {
   DischargeCheck.fromJson(Map<String, dynamic> j)
     : id = _i(j['id']),
@@ -347,6 +398,10 @@ class DischargeCheck {
       identityRead = j['identity_read'] is Map<String, dynamic>
           ? IdentityRead.fromJson(j['identity_read'] as Map<String, dynamic>)
           : null,
+      stampRead = j['stamp_read'] is Map<String, dynamic>
+          ? StampRead.fromJson(j['stamp_read'] as Map<String, dynamic>)
+          : null,
+      idRequiredWithStamp = _b(j['id_required_with_stamp']),
       error = _s(j['error']),
       durationS = _d(j['duration_s']),
       lines = [
@@ -371,6 +426,12 @@ class DischargeCheck {
 
   /// null avec un serveur d'avant 17.0.4.8.0 : saisie à la main.
   final IdentityRead? identityRead;
+
+  /// null avec un serveur d'avant 17.0.4.12.0 : pas de cachet lu.
+  final StampRead? stampRead;
+
+  /// La destination exige la pièce même avec le cachet.
+  final bool idRequiredWithStamp;
   final String error;
   final double durationS;
   final List<CheckLine> lines;
@@ -409,11 +470,13 @@ class RecipientInfo {
     required this.idNumber,
     required this.phone,
     required this.date,
+    this.stamp = false,
   });
 
   factory RecipientInfo.fromJson(Map<String, dynamic> j) => RecipientInfo(
     name: _s(j['name']),
     idNumber: _s(j['id_number']),
+    stamp: _b(j['stamp']),
     phone: _s(j['phone']),
     date: DateTime.tryParse(_s(j['date'])) ?? DateTime.now(),
   );
@@ -423,6 +486,9 @@ class RecipientInfo {
   final String phone;
   final DateTime date;
 
+  /// La décharge porte le cachet du fournisseur.
+  final bool stamp;
+
   String get dateIso =>
       '${date.year.toString().padLeft(4, '0')}-'
       '${date.month.toString().padLeft(2, '0')}-'
@@ -431,6 +497,7 @@ class RecipientInfo {
   Map<String, dynamic> toJson() => {
     'name': name,
     'id_number': idNumber,
+    'stamp': stamp,
     'phone': phone,
     'date': dateIso,
   };

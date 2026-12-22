@@ -9,7 +9,7 @@ remise (« Reconnaître ce cachet »).
 """
 
 from odoo import _, api, fields, models
-from odoo.exceptions import AccessError
+from odoo.exceptions import AccessError, ValidationError
 
 MANAGER_GROUP = 'ivorycocoa_secretariat.group_secretariat_manager'
 PAYMENT_MANAGER_GROUP = 'payment_request_validation.group_payment_manager'
@@ -22,7 +22,9 @@ class ResPartner(models.Model):
         string="Noms portés par le cachet",
         help="Un nom par ligne : nom commercial, ancien nom ou sigle que porte "
              "le cachet du fournisseur, quand il diffère de son nom dans Odoo. "
-             "Les décharges qui portent ce cachet sont alors reconnues.")
+             "Les décharges qui portent ce cachet sont alors reconnues. Un nom "
+             "n'habilite qu'un seul fournisseur : ni le cachet d'un autre "
+             "fournisseur, ni le nom d'un autre fournisseur, ni celui d'ICP.")
     secretariat_courier_ids = fields.One2many(
         'secretariat.courier', 'partner_id', string="Coursiers")
     secretariat_courier_count = fields.Integer(
@@ -34,6 +36,58 @@ class ResPartner(models.Model):
         counts = {partner.id: count for partner, count in groups}
         for partner in self:
             partner.secretariat_courier_count = counts.get(partner.id, 0)
+
+    @api.constrains('secretariat_stamp_names')
+    def _check_secretariat_stamp_names(self):
+        """Un nom de cachet n'habilite qu'UN fournisseur : refusé s'il est
+        déjà un nom de cachet d'un autre fournisseur, le nom d'un autre
+        fournisseur du secrétariat, ou celui d'ICP (l'émetteur des chèques).
+        Sinon, le cachet de l'un ferait reconnaître les décharges de
+        l'autre."""
+        from .secretariat_courier import name_key
+        from .discharge_reader import DRAWER_NAMES
+        partners = self.sudo().filtered('secretariat_stamp_names')
+        if not partners:
+            return
+        Partner = self.env['res.partner'].sudo().with_context(active_test=False)
+        drawer = {name_key(n) for n in self.env['res.company'].sudo().search([]).mapped('name')
+                  + list(DRAWER_NAMES)} - {''}
+        # Autres fournisseurs : ceux qui ont des noms de cachet, et ceux
+        # dont le secrétariat a reçu des chèques.
+        holders = Partner.search([('secretariat_stamp_names', '!=', False)])
+        groups = self.env['secretariat.cheque.delivery'].sudo().with_context(
+            active_test=False)._read_group([('partner_id', '!=', False)], ['partner_id'])
+        suppliers = Partner.browse([p.id for (p,) in groups]).commercial_partner_id
+        for partner in partners:
+            own = partner.commercial_partner_id
+            seen = {}
+            for line in partner._secretariat_stamp_names():
+                key = name_key(line)
+                if not key:
+                    continue
+                if key in drawer:
+                    raise ValidationError(_(
+                        "« %s » est le nom d'ICP, l'émetteur des chèques : son cachet ne "
+                        "peut pas tenir lieu de celui d'un fournisseur.", line))
+                if key in seen:
+                    continue
+                seen[key] = line
+                for other in holders:
+                    if other.commercial_partner_id == own:
+                        continue
+                    if key in {name_key(n) for n in other._secretariat_stamp_names()}:
+                        raise ValidationError(_(
+                            "Le nom de cachet « %(name)s » est déjà celui de %(other)s : un "
+                            "cachet n'habilite qu'un seul fournisseur. Retirez-le d'abord de "
+                            "la fiche de %(other)s, si c'est bien le cachet de %(supplier)s.",
+                            name=line, other=other.commercial_partner_id.display_name,
+                            supplier=own.display_name))
+                for other in suppliers:
+                    if other != own and name_key(other.name) == key:
+                        raise ValidationError(_(
+                            "« %(name)s » est le nom d'un autre fournisseur (%(other)s) : un "
+                            "cachet à ce nom ne peut pas habiliter %(supplier)s.",
+                            name=line, other=other.display_name, supplier=own.display_name))
 
     def _secretariat_stamp_names(self):
         if not self:

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.14.0',
+    'version': '17.0.4.15.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -129,7 +129,9 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
 * **Noms du cachet sur la fiche du fournisseur** : nom commercial, ancien
   nom ou sigle très différent du nom d'Odoo, acceptés à la lecture du
   cachet ; « Reconnaître ce cachet » (Responsable) l'ajoute depuis une
-  remise.
+  remise. Un nom de cachet n'habilite qu'un seul fournisseur : refusé s'il
+  est déjà celui d'un autre fournisseur (nom de cachet ou nom d'un
+  fournisseur du secrétariat) ou celui d'ICP.
 * **Pièce d'identité contrôlée** : quand elle est exigée, le numéro saisi
   par la secrétaire est confronté à celui que l'IA lit sur la photocopie
   de la pièce (nom et date d'expiration affichés) ; pièce absente,

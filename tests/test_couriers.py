@@ -10,7 +10,7 @@ import json
 from unittest.mock import patch
 
 from odoo import fields
-from odoo.exceptions import AccessError, UserError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tests.common import HttpCase, tagged
 
 from ..controllers.mobile_api import PREFIX
@@ -324,6 +324,48 @@ class TestStampNames(CourierCommon):
         self.assertTrue(self._scan(nxt, stamp_name='TRANSPORTS ET NEGOCE DU BANDAMA')
                         ['stamp_read']['proves'])
 
+    def test_nom_de_cachet_en_double_refuse(self):
+        """Un nom de cachet n'habilite qu'un seul fournisseur (les contacts
+        du même fournisseur peuvent le porter aussi)."""
+        self.supplier_sp.sudo().secretariat_stamp_names = "Bandama Négoce"
+        contact = self.env['res.partner'].sudo().create({
+            'name': 'Agence de Soubré', 'parent_id': self.supplier_sp.id,
+            'secretariat_stamp_names': "BANDAMA NEGOCE"})
+        self.assertTrue(contact.secretariat_stamp_names)
+        with self.assertRaisesRegex(ValidationError, "déjà celui de"):
+            # Mêmes mots, dans un autre ordre.
+            self.supplier_other.sudo().secretariat_stamp_names = "NEGOCE BANDAMA"
+
+    def test_reconnaitre_un_cachet_d_un_autre_fournisseur_refuse(self):
+        self.supplier_sp.sudo().secretariat_stamp_names = "Bandama Négoce"
+        with self.assertRaisesRegex(ValidationError, "déjà celui de"):
+            self.supplier_other.with_user(self.sec_manager)._secretariat_add_stamp_name(
+                "Bandama Negoce")
+
+    def test_nom_de_cachet_transfere_d_un_fournisseur_a_l_autre(self):
+        self.supplier_sp.sudo().secretariat_stamp_names = "Bandama Négoce"
+        self.supplier_sp.sudo().secretariat_stamp_names = False
+        self.supplier_other.sudo().secretariat_stamp_names = "Bandama Négoce"
+        self.assertEqual(self.supplier_other._secretariat_stamp_names(), ["Bandama Négoce"])
+
+    def test_nom_de_cachet_d_icp_refuse(self):
+        partner = self.supplier_sp.sudo()
+        with self.assertRaisesRegex(ValidationError, "nom d'ICP"):
+            partner.secretariat_stamp_names = "Sigle\nIvory Cocoa Products"
+        with self.assertRaisesRegex(ValidationError, "nom d'ICP"):
+            partner.secretariat_stamp_names = self.env.company.name
+
+    def test_nom_d_un_autre_fournisseur_refuse(self):
+        self.dest_abj.sudo().partner_ids = [(4, self.supplier_other.id)]
+        self.assertTrue(self._print(self._check(self.supplier_other)),
+                        "fournisseur connu du secrétariat")
+        with self.assertRaisesRegex(ValidationError, "nom d'un autre fournisseur"):
+            self.supplier_sp.sudo().secretariat_stamp_names = self.supplier_other.name.lower()
+
+    def test_doublon_sur_sa_propre_fiche_tolere(self):
+        partner = self.supplier_sp.sudo()
+        partner.secretariat_stamp_names = "SIGLE SP\n\n  sigle sp  "
+        self.assertEqual(len(partner._secretariat_stamp_names()), 2)
 
 @tagged('post_install', '-at_install', 'secretariat_cheque')
 class TestCourierWizard(CourierCommon):

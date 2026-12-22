@@ -10,6 +10,7 @@ import 'package:remise_cheques/core/format.dart';
 import 'package:remise_cheques/core/models.dart';
 import 'package:remise_cheques/core/photo_quality.dart';
 import 'package:remise_cheques/core/session.dart';
+import 'package:remise_cheques/core/web_release.dart';
 
 /// Page « document » : fond clair, lignes de texte noires bien contrastées.
 Uint8List document(int w, int h, {int blur = 0, int light = 235}) {
@@ -375,5 +376,22 @@ void main() {
     expect(read('drawer', 'IVORY COCOA PRODUCTS').courierNameProposal, isEmpty);
     expect(read('applied', 'AB').courierNameProposal, isEmpty);
     expect(read('applied', '').courierNameProposal, isEmpty);
+  });
+
+  test('Version web publiée : lue dans version.json, comparée au build', () {
+    final r = WebRelease.fromJson({
+      'app_name': 'remise_cheques',
+      'version': '1.4.1',
+      'build_number': '16',
+    });
+    expect(r, isNotNull);
+    expect(r!.version, '1.4.1');
+    expect(r.isNewerThan(15), isTrue);
+    expect(r.isNewerThan(16), isFalse);
+    expect(r.isNewerThan(17), isFalse);
+    expect(WebRelease.fromJson({'version': '1.4.1'}), isNull);
+    expect(WebRelease.fromJson({'version': '', 'build_number': '16'}), isNull);
+    expect(WebRelease.fromJson('pas un objet'), isNull);
+    expect(WebRelease.fromJson(null), isNull);
   });
 }

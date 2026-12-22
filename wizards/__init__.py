@@ -9,3 +9,4 @@ from . import secretariat_settings_wizard
 from . import secretariat_cheque_wizards
 from . import secretariat_access_wizard
 from . import secretariat_discharge_settings_wizard
+from . import secretariat_pwa_invite_wizard

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.14.0',
+    'version': '17.0.4.16.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -129,7 +129,17 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
 * **Noms du cachet sur la fiche du fournisseur** : nom commercial, ancien
   nom ou sigle très différent du nom d'Odoo, acceptés à la lecture du
   cachet ; « Reconnaître ce cachet » (Responsable) l'ajoute depuis une
-  remise.
+  remise. Un nom de cachet n'habilite qu'un seul fournisseur : refusé s'il
+  est déjà celui d'un autre fournisseur (nom de cachet ou nom d'un
+  fournisseur du secrétariat) ou celui d'ICP.
+* **Mandataires (cachets habilités)** : le cachet d'un intermédiaire (un
+  courtier, par exemple KANASSUR) habilité à retirer les chèques de
+  plusieurs fournisseurs (ATLANTA, GGA…), déclaré une fois avec ses
+  fournisseurs et les dates du mandat ; reconnu pour eux seuls, tracé sur
+  la remise (« Cachet du mandataire »), ajouté par « Reconnaître ce cachet ».
+* **Application : nom du coursier prérempli** avec le nom du cachet quand
+  la décharge ne porte pas son nom (ni pièce, ni nom écrit), à remplacer
+  par le nom de la personne présente si ce n'est pas le fournisseur.
 * **Pièce d'identité contrôlée** : quand elle est exigée, le numéro saisi
   par la secrétaire est confronté à celui que l'IA lit sur la photocopie
   de la pièce (nom et date d'expiration affichés) ; pièce absente,
@@ -212,6 +222,7 @@ Profils et fonctionnalités
         'views/secretariat_cheque_destination_views.xml',
         'views/secretariat_cheque_delivery_views.xml',
         'views/secretariat_courier_views.xml',
+        'views/secretariat_stamp_agent_views.xml',
         'views/secretariat_cheque_dashboard_views.xml',
         'views/payment_request_check_views.xml',
         'views/secretariat_discharge_check_views.xml',

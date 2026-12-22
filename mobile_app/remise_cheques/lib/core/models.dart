@@ -492,6 +492,14 @@ class StampRead {
   /// fournisseur (pas encore vérifié : la personne n'est pas saisie).
   final bool courierNeeded;
 
+  /// Nom à proposer pour « Nom et prénoms » quand la décharge ne porte pas
+  /// le nom du coursier : celui du cachet du fournisseur, s'il a été
+  /// apposé à la remise (jamais celui d'ICP ni d'un cachet photocopié).
+  String get courierNameProposal {
+    final n = name.trim();
+    return state == 'applied' && n.length >= 3 ? n : '';
+  }
+
   /// (critère, texte) pour la carte du contrôle.
   (Criterion, String) get summary {
     if (courierNeeded) {

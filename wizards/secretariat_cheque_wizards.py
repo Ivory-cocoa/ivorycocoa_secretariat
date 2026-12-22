@@ -316,7 +316,8 @@ class SecretariatChequeDeliveryConfirmWizard(models.TransientModel):
                     status = Courier._status(
                         supplier, wizard.recipient_name, wizard.recipient_phone or '',
                         wizard.recipient_id_number or '', wizard.supplier_stamp,
-                        expected_names=[n for d in group for n in d._stamp_expected_names()],
+                        expected_names=[n for d in group
+                                        for n in d._stamp_expected_names(agents=False)],
                         courier_id=wizard.courier_id.id or None)
                     blocked = blocked or status['blocked']
                     if status['message']:

@@ -456,7 +456,7 @@ class SecretariatCourier(models.Model):
                 delivery.partner_id, delivery.recipient_name, delivery.recipient_phone,
                 delivery.recipient_id_number, delivery.recipient_id_kind,
                 delivery.discharge_stamp, delivery.delivered_date or fields.Date.today(),
-                expected_names=delivery._stamp_expected_names(), history=True)
+                expected_names=delivery._stamp_expected_names(agents=False), history=True)
             if courier:
                 delivery._trusted().write({'courier_id': courier.id})
                 count += 1

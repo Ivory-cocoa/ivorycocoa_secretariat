@@ -14,6 +14,7 @@
 
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
+from odoo.tools import format_date
 
 DESTINATION_FIELD = 'secretariat_destination_id'
 #: Contexte interne : la destination a déjà été contrôlée et routée.
@@ -66,6 +67,23 @@ class PaymentRequestCheck(models.Model):
         string="Remis à", compute='_compute_secretariat_delivery')
     secretariat_has_discharge = fields.Boolean(
         string="Décharge", compute='_compute_secretariat_delivery')
+
+    secretariat_suggestion_id = fields.Many2one(
+        'secretariat.cheque.destination', string="Destination proposée",
+        compute='_compute_secretariat_suggestion')
+    secretariat_suggestion_reason = fields.Char(
+        string="Pourquoi", compute='_compute_secretariat_suggestion')
+
+    @api.depends('partner_id', 'secretariat_destination_id', 'state')
+    def _compute_secretariat_suggestion(self):
+        """Pour les seuls chèques sans destination."""
+        open_checks = self.filtered(
+            lambda c: not c.secretariat_destination_id and c.state != 'cancelled')
+        suggestions = self.env['secretariat.cheque.routing']._suggest(open_checks._origin)
+        for check in self:
+            found = suggestions.get(check._origin.id) if check in open_checks else None
+            check.secretariat_suggestion_id = found['destination'].id if found else False
+            check.secretariat_suggestion_reason = found['reason'] if found else False
 
     @api.depends('secretariat_delivery_ids.state',
                  'secretariat_delivery_ids.delivered_date',
@@ -193,13 +211,55 @@ class PaymentRequestCheck(models.Model):
         self.env['secretariat.cheque.delivery']._sync_checks(self)
 
     # ------------------------------------------------------------------
+    # Fiche du chèque (module Paiements) : contrôles et parcours
+    # ------------------------------------------------------------------
+    @api.model
+    def _form_panel_depends(self):
+        return super()._form_panel_depends() + [
+            'secretariat_destination_id', 'secretariat_delivery_state',
+            'secretariat_delivered_date']
+
+    def _form_checklist(self):
+        items = super()._form_checklist()
+        if items:
+            destination = self.secretariat_destination_id
+            # Facultative : un chèque sans destination s'imprime quand même.
+            items.append(('ok', _("Destination"), destination.name) if destination
+                         else ('info', _("Destination non choisie"),
+                               _("aucun secrétariat ne suivra ce chèque")))
+        return items
+
+    def _form_journey(self):
+        steps = super()._form_journey()
+        destination = self.secretariat_destination_id
+        if self.secretariat_delivery_state == 'delivered':
+            steps.append((True, _("Remis à %s", self.secretariat_recipient_name or "—"),
+                          _("le %(date)s par %(destination)s",
+                            date=format_date(self.env, self.secretariat_delivered_date),
+                            destination=destination.name)))
+        elif destination and self.state != 'cancelled' \
+                and self.secretariat_delivery_state != 'untracked':
+            steps.append((False, _("Remise au bénéficiaire"), destination.name))
+        return steps
+
+    # ------------------------------------------------------------------
     # Actions
     # ------------------------------------------------------------------
     def action_secretariat_set_destination(self):
-        """Assistant « Destination » : un chèque (bouton de ligne) ou
-        plusieurs (liste des chèques, action groupée)."""
+        """Écran d'affectation : un chèque (bouton de ligne) ou plusieurs
+        (chèques cochés dans la liste)."""
         checks = self or self.browse(self.env.context.get('active_ids', []))
-        return self.env['secretariat.cheque.destination.wizard']._open_for_checks(checks)
+        return self.env['secretariat.cheque.routing']._open_for_checks(checks)
+
+    def action_secretariat_accept_suggestion(self):
+        """Liste « À affecter » : accepter d'un clic la destination proposée."""
+        self.check_access_rule('read')
+        suggestions = self.env['secretariat.cheque.routing']._suggest(self)
+        for check in self:
+            if check.id not in suggestions:
+                raise UserError(_("Aucune destination n'est proposée pour ce chèque."))
+            check._secretariat_assign_destination(suggestions[check.id]['destination'])
+        return True
 
     def action_secretariat_view_delivery(self):
         self.ensure_one()
@@ -225,5 +285,5 @@ class PaymentRequest(models.Model):
         checks = self.check_ids.filtered(lambda c: c.state != 'cancelled')
         if not checks:
             raise UserError(_("Cette demande n'a aucun chèque actif."))
-        return self.env['secretariat.cheque.destination.wizard']._open_for_checks(
-            checks, pick_lines=True)
+        return self.env['secretariat.cheque.routing']._open_for_checks(
+            checks, title=_("Destinations — %s", self.reference))

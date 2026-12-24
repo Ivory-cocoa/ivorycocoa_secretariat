@@ -22,3 +22,4 @@ from . import test_supplier_stamp
 from . import test_couriers
 from . import test_stamp_agent
 from . import test_pwa
+from . import test_cheque_routing

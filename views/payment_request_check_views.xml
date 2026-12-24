@@ -4,7 +4,7 @@
     <!-- ================================================================
          DEMANDE DE PAIEMENT — lignes de chèques
          La ligne n'est éditable qu'au brouillon ; après, le bouton 📍
-         ouvre l'assistant « Destination », seul champ encore modifiable.
+         ouvre l'écran d'affectation, seul champ encore modifiable.
          ================================================================ -->
     <record id="payment_request_form_cheque_destination" model="ir.ui.view">
         <field name="name">payment.request.form.cheque.destination</field>
@@ -73,14 +73,24 @@
         <field name="model">payment.request.check</field>
         <field name="inherit_id" ref="payment_request_validation.payment_request_check_detailed_form_view"/>
         <field name="arch" type="xml">
-            <xpath expr="//field[@name='check_date']/.." position="after">
-                <group string="Remise par le secrétariat" name="secretariat_delivery">
-                    <field name="company_id" invisible="1"/>
+            <xpath expr="//group[@name='cheque_delivery']" position="replace">
+                <group string="Remise par le secrétariat" name="cheque_delivery">
                     <field name="secretariat_destination_id"
                            options="{'no_create': True}"
+                           placeholder="Aucun secrétariat"
                            readonly="state == 'cancelled' or secretariat_delivery_state == 'delivered'"/>
+                    <div colspan="2" class="text-muted small"
+                         invisible="not id or not secretariat_suggestion_id">
+                        Proposée :
+                        <button name="action_secretariat_accept_suggestion" type="object"
+                                class="btn btn-link btn-sm p-0" title="Choisir cette destination">
+                            <field name="secretariat_suggestion_id" readonly="1" class="oe_inline"
+                                   options="{'no_open': True}"/>
+                        </button>
+                        (<field name="secretariat_suggestion_reason" readonly="1" class="oe_inline"/>)
+                    </div>
                     <field name="secretariat_delivery_state"
-                           invisible="secretariat_delivery_state == 'none'"/>
+                           invisible="not secretariat_delivery_state or secretariat_delivery_state == 'none'"/>
                     <field name="secretariat_delivered_date"
                            invisible="secretariat_delivery_state != 'delivered'"/>
                     <field name="secretariat_recipient_name"
@@ -90,7 +100,7 @@
                     <button name="action_secretariat_view_delivery" type="object"
                             string="Voir la fiche de remise" class="btn-link ps-0"
                             colspan="2"
-                            invisible="secretariat_delivery_state == 'none'"/>
+                            invisible="not secretariat_delivery_state or secretariat_delivery_state == 'none'"/>
                 </group>
             </xpath>
         </field>
@@ -117,9 +127,14 @@
                 <separator/>
                 <filter name="secretariat_without_destination" string="Sans destination"
                         domain="[('secretariat_destination_id', '=', False)]"/>
+                <!-- Un séparateur entre chacun : dans un même groupe, les
+                     filtres se combinent en OU et la liste « À affecter »
+                     montrait tous les chèques. -->
+                <separator/>
                 <filter name="secretariat_assignable" string="Destination modifiable"
                         domain="[('state', '!=', 'cancelled'), ('secretariat_delivery_state', '!=', 'delivered')]"
                         help="Chèques non annulés et pas encore remis par un secrétariat."/>
+                <separator/>
                 <filter name="secretariat_recent" string="Saisis ces 60 derniers jours"
                         domain="[('create_date', '&gt;=', (context_today() - relativedelta(days=60)).strftime('%Y-%m-%d'))]"/>
             </xpath>
@@ -133,7 +148,8 @@
     <!-- ================================================================
          CHÈQUES À AFFECTER (17.0.4.6.0)
          Le comptable coche les chèques puis « 📍 Affecter à une
-         destination » : l'assistant s'ouvre avec les chèques cochés.
+         destination » : l'écran d'affectation s'ouvre avec les chèques
+         cochés. La destination proposée s'accepte aussi ligne par ligne.
          ================================================================ -->
     <record id="payment_request_check_tree_assign_destination" model="ir.ui.view">
         <field name="name">payment.request.check.tree.assign.destination</field>
@@ -151,7 +167,7 @@
                 <field name="payment_request_id" string="Demande" readonly="1"/>
                 <field name="check_number" string="N° chèque"/>
                 <field name="beneficiary"/>
-                <field name="partner_id" optional="show"/>
+                <field name="partner_id" optional="hide"/>
                 <field name="amount" widget="monetary" sum="Total"/>
                 <field name="currency_id" column_invisible="1"/>
                 <field name="parent_bank_id" string="Banque" optional="show"/>
@@ -162,6 +178,12 @@
                        decoration-warning="state == 'issued'"/>
                 <field name="secretariat_destination_id"
                        decoration-danger="not secretariat_destination_id"/>
+                <field name="secretariat_suggestion_id" optional="show"/>
+                <button name="action_secretariat_accept_suggestion" type="object"
+                        icon="fa-check" string="Accepter" class="btn-link"
+                        title="Affecter ce chèque à la destination proposée"
+                        invisible="not secretariat_suggestion_id"/>
+                <field name="secretariat_suggestion_reason" optional="show"/>
                 <field name="secretariat_delivery_state" widget="badge" optional="show"
                        decoration-info="secretariat_delivery_state == 'to_deliver'"
                        decoration-success="secretariat_delivery_state == 'delivered'"

@@ -14,11 +14,16 @@ bénéficiaire. Chaque destination porte :
 * ses **délais d'alerte**, comptés depuis l'émission (première impression).
 """
 
+from datetime import timedelta
+
 from markupsafe import Markup
 
 from odoo import _, api, fields, models
 from odoo.tools import format_amount, format_date
-from odoo.exceptions import AccessError, ValidationError
+from odoo.exceptions import AccessError, UserError, ValidationError
+
+#: « Chèques existants » : à émettre, ou émis depuis moins de tant de jours.
+EXISTING_DAYS = 60
 
 
 class SecretariatChequeDestination(models.Model):
@@ -551,7 +556,26 @@ class SecretariatChequeDestination(models.Model):
         fournisseurs qui n'en ont pas encore (mise en service, nouveau
         fournisseur rattaché). Rien n'est modifié sans validation."""
         self.ensure_one()
-        return self.env['secretariat.cheque.destination.wizard']._open_for_destination(self)
+        if not self.partner_ids:
+            raise UserError(_("Rattachez d'abord des fournisseurs à « %s ».", self.name))
+        since = fields.Date.context_today(self) - timedelta(days=EXISTING_DAYS)
+        checks = self.env['payment.request.check'].sudo().search([
+            ('company_id', '=', self.company_id.id),
+            ('secretariat_destination_id', '=', False),
+            '|', ('partner_id', 'in', self.partner_ids.ids),
+                 ('partner_id.commercial_partner_id', 'in',
+                  self.partner_ids.commercial_partner_id.ids),
+            ('state', '!=', 'cancelled'),
+            '|', ('state', 'in', ('draft', 'ready')),
+                 ('issue_date', '>=', since),
+        ], order='issue_date desc, id desc', limit=500)
+        if not checks:
+            raise UserError(_(
+                "Aucun chèque sans destination pour les fournisseurs de « %(name)s » "
+                "(chèques à émettre, ou émis depuis le %(since)s).",
+                name=self.name, since=format_date(self.env, since)))
+        return self.env['secretariat.cheque.routing']._open_for_checks(
+            checks, origin=self, title=_("Rattacher les chèques existants à %s", self.name))
 
     def _alert_digest_html(self, overdue):
         """Tableau des chèques en retard, du plus ancien au plus récent.

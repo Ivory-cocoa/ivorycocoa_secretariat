@@ -9,6 +9,7 @@ from . import secretariat_fuel_voucher
 from . import secretariat_fuel_invoice
 from . import secretariat_dashboard
 from . import secretariat_cheque_destination
+from . import secretariat_cheque_routing
 from . import secretariat_cheque_delivery
 from . import secretariat_cheque_dashboard
 from . import payment_request_check

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Secrétariat',
-    'version': '17.0.4.17.0',
+    'version': '17.0.4.18.0',
     'category': 'Administration',
     'summary': "Outils du secrétariat — tableau de bord, bons de carburant, facturation des stations, remise des chèques",
     'description': """
@@ -81,6 +81,9 @@ ICP remet ses chèques par deux secrétariats (San Pedro et Abidjan).
 * **Comptable** : la destination se choisit sur la ligne du chèque, et reste
   modifiable après validation de la demande jusqu'à la remise (bouton 📍 sur
   la ligne, « 📍 Destinations » sur la demande, action groupée sur la liste).
+  L'écran d'affectation propose une destination pour chaque chèque et dit
+  pourquoi (fournisseur rattaché, ses derniers chèques, même demande) ;
+  rien n'est écrit avant « Appliquer », et l'opération s'annule d'un clic.
 * **Fiche de remise** créée toute seule dès que le chèque est émis (imprimé,
   ou déclaré émis hors Odoo) ; mise « sans objet » s'il est annulé ou remis
   au brouillon, réactivée s'il est de nouveau émis.
@@ -266,11 +269,15 @@ Profils et fonctionnalités
             'ivorycocoa_secretariat/static/src/css/secretariat_cheque_desk.css',
             'ivorycocoa_secretariat/static/src/js/secretariat_cheque_desk.js',
             'ivorycocoa_secretariat/static/src/xml/secretariat_cheque_desk.xml',
+            'ivorycocoa_secretariat/static/src/scss/secretariat_cheque_routing.scss',
+            'ivorycocoa_secretariat/static/src/js/secretariat_cheque_routing.js',
+            'ivorycocoa_secretariat/static/src/xml/secretariat_cheque_routing.xml',
         ],
         # Mode sombre (chargé seulement quand l'utilisateur l'a choisi) :
         # le guichet redéfinit ses propres couleurs.
         'web.assets_web_dark': [
             'ivorycocoa_secretariat/static/src/css/secretariat_cheque_desk_dark.css',
+            'ivorycocoa_secretariat/static/src/scss/secretariat_cheque_routing.dark.scss',
         ],
     },
     'post_init_hook': 'post_init_hook',

@@ -10,10 +10,12 @@ Ce que ces tests verrouillent :
   laissé de côté avec sa raison, les autres passent ;
 * l'annulation rétablit l'état précédent ;
 * « retenir pour ce fournisseur » : droits, déplacement, cas partagé ;
+* remplissage dès la saisie : seules les suggestions sûres, le choix du
+  comptable (même vide) prime, la destination suit le fournisseur ;
 * accès : simple utilisateur, secrétaire, Responsable, autre société.
 """
 from odoo.exceptions import AccessError
-from odoo.tests.common import tagged
+from odoo.tests.common import Form, tagged
 
 from .test_cheque_delivery import ChequeDeliveryCommon
 
@@ -110,7 +112,7 @@ class TestChequeRouting(ChequeDeliveryCommon):
     def test_accepter_depuis_la_liste(self):
         for _i in range(2):
             self._check(self.supplier_new, secretariat_destination_id=self.dest_abj.id)
-        check = self._check(self.supplier_new).with_user(self.accountant)
+        check = self._check(self.supplier_new, secretariat_destination_id=False).with_user(self.accountant)
         self.assertEqual(check.secretariat_suggestion_id, self.dest_abj)
         self.assertTrue(check.secretariat_suggestion_reason)
         check.action_secretariat_accept_suggestion()
@@ -212,6 +214,130 @@ class TestChequeRouting(ChequeDeliveryCommon):
                             [company.id, check.id])
         check.invalidate_recordset()
         self.assertFalse(self._routing(self.sec_manager).load(check.ids)['rows'])
+
+    # ------------------------------------------------------------------
+    # Destination remplie dès la saisie (17.0.4.19.0)
+    # ------------------------------------------------------------------
+    def _past(self, supplier, *destinations):
+        for destination in destinations:
+            self._check(supplier, secretariat_destination_id=destination.id)
+
+    def _entry(self, check=None):
+        """La fiche du chèque telle que le comptable la saisit."""
+        view = 'payment_request_validation.payment_request_check_detailed_form_view'
+        if check:
+            return Form(check.with_user(self.accountant), view=view)
+        request = self._check(self.supplier_other, validated=False).payment_request_id
+        request.requestor_id = self.accountant
+        return Form(self.env['payment.request.check'].with_user(self.accountant)
+                    .with_context(default_payment_request_id=request.id), view=view)
+
+    def test_saisie_remplie_par_historique(self):
+        self._past(self.supplier_new, self.dest_abj)
+        self.assertFalse(
+            self._check(self.supplier_new, validated=False,
+                        ).secretariat_destination_id,
+            "Un seul chèque passé ne suffit pas à remplir d'office.")
+        self._past(self.supplier_new, self.dest_abj)
+        check = self._check(self.supplier_new, validated=False)
+        self.assertEqual(check.secretariat_destination_id, self.dest_abj)
+        self.assertIn('derniers chèques', check.secretariat_destination_reason)
+        # Partagé entre deux secrétariats : rien n'est deviné.
+        self._past(self.supplier_new, self.dest_sp)
+        self.assertFalse(self._check(self.supplier_new, validated=False)
+                         .secretariat_destination_id)
+
+    def test_saisie_contact_suit_son_entreprise(self):
+        company = self.env['res.partner'].create({'name': 'SOCIETE TEST', 'is_company': True})
+        contact = self.env['res.partner'].create({'name': 'Gérant', 'parent_id': company.id})
+        self._past(company, self.dest_abj, self.dest_abj)
+        self.assertEqual(self._check(contact, validated=False).secretariat_destination_id,
+                         self.dest_abj)
+
+    def test_saisie_rattachement_puis_historique_puis_defaut(self):
+        self._past(self.supplier_sp, self.dest_abj, self.dest_abj)
+        self.assertEqual(self._check(validated=False).secretariat_destination_id,
+                         self.dest_sp, "Le rattachement prime sur l'historique.")
+        self._past(self.supplier_new, self.dest_abj, self.dest_abj)
+        self.dest_sp.is_default = True
+        self.assertEqual(self._check(self.supplier_new, validated=False)
+                         .secretariat_destination_id, self.dest_abj)
+        self.assertEqual(self._check(self.supplier_other, validated=False)
+                         .secretariat_destination_id, self.dest_sp)
+
+    def test_saisie_vide_volontaire_respectee(self):
+        check = self._check(validated=False, secretariat_destination_id=False)
+        self.assertFalse(check.secretariat_destination_id)
+        self.assertFalse(check.secretariat_destination_reason)
+
+    def test_saisie_creation_groupee(self):
+        self._past(self.supplier_new, self.dest_abj, self.dest_abj)
+        request = self._check(validated=False).payment_request_id
+        checks = self.env['payment.request.check'].sudo().create([{
+            'payment_request_id': request.id, 'beneficiary': partner.name,
+            'partner_id': partner.id, 'amount': 1000.0, 'check_number': number,
+        } for partner, number in ((self.supplier_new, '7299001'),
+                                  (self.supplier_sp, '7299002'),
+                                  (self.supplier_other, '7299003'))])
+        self.assertEqual([c.secretariat_destination_id.id for c in checks],
+                         [self.dest_abj.id, self.dest_sp.id, False])
+
+    def test_ecran_la_destination_suit_le_fournisseur(self):
+        self._past(self.supplier_new, self.dest_abj, self.dest_abj)
+        form = self._entry()
+        form.partner_id = self.supplier_new
+        self.assertEqual(form.secretariat_destination_id, self.dest_abj)
+        self.assertIn('derniers chèques', form.secretariat_destination_reason)
+        form.partner_id = self.supplier_sp
+        self.assertEqual(form.secretariat_destination_id, self.dest_sp)
+        form.partner_id = self.supplier_other
+        self.assertFalse(form.secretariat_destination_id,
+                         "La destination de l'ancien fournisseur ne reste pas.")
+
+    def test_ecran_choix_du_comptable_conserve(self):
+        form = self._entry()
+        form.partner_id = self.supplier_sp
+        form.secretariat_destination_id = self.dest_abj
+        self.assertFalse(form.secretariat_destination_reason)
+        form.partner_id = self.supplier_other
+        self.assertEqual(form.secretariat_destination_id, self.dest_abj)
+
+    def test_ecran_cheque_deja_enregistre(self):
+        check = self._check(validated=False)
+        check.payment_request_id.requestor_id = self.accountant
+        form = self._entry(check)
+        form.partner_id = self.supplier_other
+        self.assertFalse(form.secretariat_destination_id)
+        form.save()
+        self.assertFalse(check.secretariat_destination_id)
+        # Choisie à la main avant l'enregistrement : conservée.
+        check.write({'partner_id': self.supplier_sp.id,
+                     'secretariat_destination_id': self.dest_abj.id})
+        form = self._entry(check)
+        form.partner_id = self.supplier_other
+        self.assertEqual(form.secretariat_destination_id, self.dest_abj)
+
+    def test_ecran_ligne_de_la_demande(self):
+        self._past(self.supplier_new, self.dest_abj, self.dest_abj)
+        request = self._check(validated=False).payment_request_id
+        request.requestor_id = self.accountant
+        with Form(request.with_user(self.accountant)) as form:
+            with form.check_ids.new() as line:
+                line.partner_id = self.supplier_new
+                self.assertEqual(line.secretariat_destination_id, self.dest_abj)
+                line.beneficiary = 'NEUF'
+                line.amount = 5000
+                line.check_number = '7299100'
+            with form.check_ids.new() as line:
+                line.partner_id = self.supplier_new
+                line.secretariat_destination_id = self.env['secretariat.cheque.destination']
+                line.beneficiary = 'NEUF BIS'
+                line.amount = 6000
+                line.check_number = '7299101'
+        new = request.check_ids.filtered(lambda c: c.partner_id == self.supplier_new)
+        self.assertEqual({c.beneficiary: c.secretariat_destination_id.id for c in new},
+                         {'NEUF': self.dest_abj.id, 'NEUF BIS': False},
+                         "Une destination vidée par le comptable reste vide.")
 
     # ------------------------------------------------------------------
     # Fiche du chèque

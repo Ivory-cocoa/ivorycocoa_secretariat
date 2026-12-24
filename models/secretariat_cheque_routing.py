@@ -14,6 +14,9 @@ D'où vient une suggestion, dans l'ordre :
    probable ;
 4. la destination par défaut de la société — probable.
 
+Dès la saisie d'un chèque (17.0.4.19.0), une suggestion sûre — ou, à défaut,
+la destination par défaut — est inscrite d'office : voir ``_prefill``.
+
 Seule une suggestion sûre préremplit l'écran ; une probable se propose, un
 clic l'accepte. Rien n'est écrit avant « Appliquer », et toute écriture passe
 par ``payment.request.check._secretariat_assign_destination`` : droits,
@@ -54,34 +57,15 @@ class SecretariatChequeRouting(models.AbstractModel):
         checks = checks.sudo().filtered(lambda c: c.partner_id and c.id)
         if not checks:
             return {}
-        Destination = self.env['secretariat.cheque.destination'].sudo()
-        destinations = Destination.search(
-            [('company_id', 'in', (checks.company_id or self.env.company).ids)])
-        attached, default = {}, {}
-        for destination in destinations:
-            for partner in destination.partner_ids:
-                attached[(destination.company_id.id, partner.id)] = destination
-            if destination.is_default:
-                default[destination.company_id.id] = destination
-        history = self._history(checks, destinations)
-        siblings = self._request_destinations(checks, destinations)
+        sources = self._sources(checks.company_id or self.env.company, checks.partner_id)
+        siblings = self._request_destinations(checks, sources['destinations'])
 
         result = {}
         for check in checks:
-            company = (check.company_id or self.env.company).id
-            supplier = check.partner_id.commercial_partner_id
-            found = (attached.get((company, check.partner_id.id))
-                     or attached.get((company, supplier.id)))
+            company = check.company_id or self.env.company
+            found = self._from_supplier(sources, check.partner_id, company, check.id)
             if found:
-                result[check.id] = {
-                    'destination': found, 'level': 'sure',
-                    'reason': _("Fournisseur rattaché à cette destination")}
-                continue
-            result_history = self._from_history(
-                [dest for check_id, dest in history.get((company, supplier.id), [])
-                 if check_id != check.id][:HISTORY_SIZE])
-            if result_history:
-                result[check.id] = result_history
+                result[check.id] = found
                 continue
             others = [dest for check_id, dest in siblings.get(check.payment_request_id.id, [])
                       if check_id != check.id]
@@ -89,11 +73,65 @@ class SecretariatChequeRouting(models.AbstractModel):
                 result[check.id] = {
                     'destination': others[0], 'level': 'likely',
                     'reason': _("Comme les autres chèques de la demande")}
-            elif company in default:
+            elif company.id in sources['default']:
                 result[check.id] = {
-                    'destination': default[company], 'level': 'likely',
+                    'destination': sources['default'][company.id], 'level': 'likely',
                     'reason': _("Destination par défaut")}
         return result
+
+    @api.model
+    def _prefill(self, pairs, exclude_id=False):
+        """Destination à inscrire dès la saisie, pour des couples
+        ``(fournisseur, société)`` : ``{(fournisseur.id, société.id):
+        {'destination', 'reason'}}``.
+
+        Plus prudent que ``_suggest`` : le comptable n'a encore rien vu. Seule
+        une suggestion sûre est inscrite ; à défaut, la destination par défaut
+        que la société a elle-même réglée. Le reste demeure une proposition."""
+        pairs = [(partner.sudo(), company.sudo()) for partner, company in pairs if partner]
+        if not pairs:
+            return {}
+        partners = self.env['res.partner'].sudo().union(*(p for p, _c in pairs))
+        companies = self.env['res.company'].sudo().union(*(c for _p, c in pairs))
+        sources = self._sources(companies, partners)
+        result = {}
+        for partner, company in pairs:
+            found = self._from_supplier(sources, partner, company, exclude_id)
+            if not found or found['level'] != 'sure':
+                default = sources['default'].get(company.id)
+                found = default and {
+                    'destination': default, 'reason': _("Destination par défaut")}
+            if found:
+                result[(partner.id, company.id)] = {
+                    'destination': found['destination'], 'reason': found['reason']}
+        return result
+
+    @api.model
+    def _sources(self, companies, partners):
+        """Ce qu'il faut pour suggérer, lu une fois pour tous les chèques."""
+        destinations = self.env['secretariat.cheque.destination'].sudo().search(
+            [('company_id', 'in', companies.ids)])
+        attached, default = {}, {}
+        for destination in destinations:
+            for partner in destination.partner_ids:
+                attached[(destination.company_id.id, partner.id)] = destination
+            if destination.is_default:
+                default[destination.company_id.id] = destination
+        return {'destinations': destinations, 'attached': attached, 'default': default,
+                'history': self._history(partners, destinations)}
+
+    @api.model
+    def _from_supplier(self, sources, partner, company, check_id=False):
+        """Rattachement (le contact, puis son entreprise), sinon historique."""
+        supplier = partner.commercial_partner_id
+        found = (sources['attached'].get((company.id, partner.id))
+                 or sources['attached'].get((company.id, supplier.id)))
+        if found:
+            return {'destination': found, 'level': 'sure',
+                    'reason': _("Fournisseur rattaché à cette destination")}
+        return self._from_history(
+            [dest for past_id, dest in sources['history'].get((company.id, supplier.id), [])
+             if past_id != check_id][:HISTORY_SIZE])
 
     @api.model
     def _from_history(self, past):
@@ -118,11 +156,12 @@ class SecretariatChequeRouting(models.AbstractModel):
         return None
 
     @api.model
-    def _history(self, checks, destinations):
+    def _history(self, partners, destinations):
         """``{(société, fournisseur): [(chèque, destination), …]}``, du plus
         récent au plus ancien. Un de plus que nécessaire : le chèque évalué
         ne compte pas dans son propre historique."""
-        if not destinations:
+        suppliers = partners.commercial_partner_id
+        if not destinations or not suppliers:
             return {}
         self.env['payment.request.check'].flush_model(
             ['partner_id', 'company_id', 'secretariat_destination_id', 'state'])
@@ -141,7 +180,7 @@ class SecretariatChequeRouting(models.AbstractModel):
                        AND c.state != 'cancelled') recent
              WHERE rank <= %s
              ORDER BY rank
-        """, [tuple(checks.partner_id.commercial_partner_id.ids),
+        """, [tuple(suppliers.ids),
               tuple(destinations.ids), HISTORY_SIZE + 1])
         history = defaultdict(list)
         for company, supplier, check_id, destination_id in self.env.cr.fetchall():

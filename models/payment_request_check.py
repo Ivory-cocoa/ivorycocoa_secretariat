@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """Destination des chèques émis depuis les demandes de paiement.
 
-* À la saisie, la destination est proposée d'après le fournisseur (ou la
-  destination par défaut) ; le comptable peut la changer.
+* À la saisie, la destination est remplie d'après le fournisseur : son
+  rattachement, ses derniers chèques, sinon la destination par défaut ; le
+  comptable peut la changer.
 * Elle reste modifiable APRÈS validation de la demande, jusqu'à la remise :
   c'est au moment d'émettre le chèque que le comptable sait où il part. Le
   verrou du module Paiements (aucun champ du chèque modifiable après
@@ -41,7 +42,8 @@ class PaymentRequestCheck(models.Model):
         ondelete='restrict',
         domain="[('company_id', '=', company_id)]",
         help="Secrétariat qui remettra le chèque à son bénéficiaire, contre "
-             "décharge. Proposée d'après le fournisseur ; modifiable jusqu'à "
+             "décharge. Remplie d'après le fournisseur ou ses derniers "
+             "chèques ; modifiable jusqu'à "
              "la remise. Vide : le chèque n'est pas suivi par un secrétariat.",
     )
     secretariat_delivery_ids = fields.One2many(
@@ -73,6 +75,14 @@ class PaymentRequestCheck(models.Model):
         compute='_compute_secretariat_suggestion')
     secretariat_suggestion_reason = fields.Char(
         string="Pourquoi", compute='_compute_secretariat_suggestion')
+    secretariat_destination_reason = fields.Char(
+        string="Pourquoi cette destination",
+        compute='_compute_secretariat_destination_reason')
+    #: Le temps de la saisie seulement : ce que l'écran a rempli lui-même, pour
+    #: ne jamais écraser une destination choisie à la main.
+    secretariat_prefilled_id = fields.Many2one(
+        'secretariat.cheque.destination', string="Destination remplie d'office",
+        store=False)
 
     @api.depends('partner_id', 'secretariat_destination_id', 'state')
     def _compute_secretariat_suggestion(self):
@@ -84,6 +94,20 @@ class PaymentRequestCheck(models.Model):
             found = suggestions.get(check._origin.id) if check in open_checks else None
             check.secretariat_suggestion_id = found['destination'].id if found else False
             check.secretariat_suggestion_reason = found['reason'] if found else False
+
+    @api.depends('partner_id', 'secretariat_destination_id', 'payment_request_id.state')
+    def _compute_secretariat_destination_reason(self):
+        """Pendant la saisie : d'où vient la destination inscrite. Vide quand
+        le comptable en a choisi une autre."""
+        for check in self:
+            reason = False
+            if (check.secretariat_destination_id and check.partner_id
+                    and check.payment_request_id.state in (False, 'draft')):
+                found = check._secretariat_prefill(check.partner_id)
+                if found and found['destination'].id == \
+                        check.secretariat_destination_id._origin.id:
+                    reason = found['reason']
+            check.secretariat_destination_reason = reason
 
     @api.depends('secretariat_delivery_ids.state',
                  'secretariat_delivery_ids.delivered_date',
@@ -100,28 +124,55 @@ class PaymentRequestCheck(models.Model):
     # ------------------------------------------------------------------
     # Destination proposée
     # ------------------------------------------------------------------
+    def _secretariat_prefill(self, partner):
+        """``{'destination', 'reason'}`` à inscrire à la saisie, ou ``{}``."""
+        self.ensure_one()
+        company = self.payment_request_id.company_id or self.company_id or self.env.company
+        partner, company = partner._origin, company._origin
+        return self.env['secretariat.cheque.routing']._prefill(
+            [(partner, company)], exclude_id=self._origin.id,
+        ).get((partner.id, company.id), {})
+
     @api.onchange('partner_id')
     def _onchange_partner_secretariat_destination(self):
+        """La destination suit le fournisseur, sauf si le comptable l'a
+        choisie lui-même. Sans destination connue pour le nouveau fournisseur,
+        celle de l'ancien est retirée : elle enverrait le chèque ailleurs."""
         if not self.partner_id or self.secretariat_delivery_state == 'delivered':
             return
-        company = self.payment_request_id.company_id or self.env.company
-        destination = self.env['secretariat.cheque.destination']._for_partner(
-            self.partner_id, company)
-        if destination:
-            self.secretariat_destination_id = destination
+        current = self.secretariat_destination_id._origin
+        automatic = self.secretariat_prefilled_id._origin
+        if not automatic and current and self._origin.partner_id:
+            # Chèque déjà enregistré : était-ce la destination de l'ancien
+            # fournisseur ?
+            automatic = self._secretariat_prefill(
+                self._origin.partner_id).get('destination')
+        if current and (not automatic or current.id != automatic.id):
+            return
+        found = self._secretariat_prefill(self.partner_id).get('destination')
+        self.secretariat_destination_id = found.id if found else False
+        self.secretariat_prefilled_id = found.id if found else False
 
     @api.model_create_multi
     def create(self, vals_list):
-        Destination = self.env['secretariat.cheque.destination']
+        """Chèque créé sans parler de destination (assistant, import, autre
+        module) : même règle qu'à l'écran. Une destination transmise, même
+        vide, est le choix du comptable."""
+        todo = []
         for vals in vals_list:
+            vals.pop('secretariat_prefilled_id', None)
             if DESTINATION_FIELD in vals or not vals.get('partner_id'):
                 continue
             request = self.env['payment.request'].browse(vals.get('payment_request_id'))
-            partner = self.env['res.partner'].browse(vals['partner_id'])
-            destination = Destination._for_partner(
-                partner, request.company_id or self.env.company)
-            if destination:
-                vals[DESTINATION_FIELD] = destination.id
+            todo.append((vals, self.env['res.partner'].browse(vals['partner_id']),
+                         request.company_id or self.env.company))
+        if todo:
+            found = self.env['secretariat.cheque.routing']._prefill(
+                [(partner, company) for _vals, partner, company in todo])
+            for vals, partner, company in todo:
+                if (partner.id, company.id) in found:
+                    vals[DESTINATION_FIELD] = found[
+                        (partner.id, company.id)]['destination'].id
         checks = super().create(vals_list)
         checks._secretariat_sync_deliveries()
         return checks
@@ -130,6 +181,8 @@ class PaymentRequestCheck(models.Model):
     # Écriture
     # ------------------------------------------------------------------
     def write(self, vals):
+        if 'secretariat_prefilled_id' in vals:
+            vals = {k: v for k, v in vals.items() if k != 'secretariat_prefilled_id'}
         if DESTINATION_FIELD in vals and not self.env.context.get(ROUTED):
             vals = dict(vals)
             destination = self.env['secretariat.cheque.destination'].browse(

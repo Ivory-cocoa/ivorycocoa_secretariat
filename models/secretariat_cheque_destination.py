@@ -93,8 +93,9 @@ class SecretariatChequeDestination(models.Model):
     is_default = fields.Boolean(
         string="Destination par défaut",
         tracking=True,
-        help="Proposée pour les chèques des fournisseurs rattachés à aucune "
-             "destination. Une seule par société.",
+        help="Remplie pour les chèques des fournisseurs rattachés à aucune "
+             "destination et dont les derniers chèques n'en désignent pas "
+             "une. Une seule par société.",
     )
     tracking_required = fields.Boolean(
         string="Suivi de remise obligatoire",
@@ -494,31 +495,6 @@ class SecretariatChequeDestination(models.Model):
         """Accès des secrétaires de cette destination (Responsable)."""
         self.ensure_one()
         return self.env['secretariat.access.wizard']._open(self.user_ids)
-
-    # ------------------------------------------------------------------
-    # Destination proposée pour un fournisseur
-    # ------------------------------------------------------------------
-    @api.model
-    def _for_partner(self, partner, company=None):
-        """Destination proposée pour un chèque émis à ``partner``.
-
-        Ordre : le contact lui-même, puis son entreprise (un chèque est
-        souvent émis à un contact de la société rattachée), puis la
-        destination par défaut de la société. Vide si rien ne s'applique.
-        """
-        company = company or self.env.company
-        Destination = self.sudo()
-        base = [('company_id', '=', company.id)]
-        if partner:
-            for candidate in (partner, partner.commercial_partner_id):
-                if not candidate:
-                    continue
-                found = Destination.search(
-                    base + [('partner_ids', 'in', candidate.ids)], limit=1)
-                if found:
-                    return self.browse(found.id)
-        default = Destination.search(base + [('is_default', '=', True)], limit=1)
-        return self.browse(default.id)
 
     # ------------------------------------------------------------------
     # Actions
